@@ -7,4 +7,12 @@
             Hardware interface for Franka Robotics research robots
         </description>
     </class>
+    <class name="franka_hardware/FrankaMultiHardwareInterface"
+           type="franka_hardware::FrankaMultiHardwareInterface"
+           base_class_type="hardware_interface::SystemInterface">
+
+        <description>
+            Multi hardware interface for Franka Robotics research robots
+        </description>
+    </class>
 </library>

@@ -42,6 +42,8 @@ class FrankaCartesianPoseInterface
    *
    */
   explicit FrankaCartesianPoseInterface(bool command_elbow_activate);
+  explicit FrankaCartesianPoseInterface(bool command_elbow_activate,
+                                        const std::string& resource_prefix);
   FrankaCartesianPoseInterface(const FrankaCartesianPoseInterface&) = delete;
   FrankaCartesianPoseInterface& operator=(const FrankaCartesianPoseInterface& other) = delete;
   FrankaCartesianPoseInterface& operator=(FrankaCartesianPoseInterface&& other) = delete;
@@ -162,6 +164,7 @@ class FrankaCartesianPoseInterface
   const size_t elbow_command_interface_size_{2};
 
   bool command_elbow_active_;
+  std::string resource_prefix_;
 
   const std::string cartesian_pose_command_interface_name_{"cartesian_pose_command"};
   const std::string elbow_command_interface_name_{"elbow_command"};

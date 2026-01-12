@@ -26,6 +26,7 @@ add_library(franka_hardware SHARED
         src/franka_action_server.cpp
         src/franka_executor.cpp
         src/franka_hardware_interface.cpp
+        src/franka_multi_hardware_interface.cpp
         src/franka_param_service_server.cpp
         src/robot.cpp
         src/ros_libfranka_logger.cpp

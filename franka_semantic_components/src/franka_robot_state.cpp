@@ -49,15 +49,30 @@ bit_cast(const From& src) noexcept {
 
 namespace franka_semantic_components {
 
-FrankaRobotState::FrankaRobotState(const std::string& name, const std::string& robot_description)
-    : SemanticComponentInterface(name, 1), model_(std::make_shared<urdf::Model>()) {
+FrankaRobotState::FrankaRobotState(const std::string& name,
+                                   const std::string& robot_description)
+    : FrankaRobotState(name, robot_description, "") {}
+
+FrankaRobotState::FrankaRobotState(const std::string& name,
+                                   const std::string& robot_description,
+                                   const std::string& interface_prefix)
+    : SemanticComponentInterface(name, 1),
+      model_(std::make_shared<urdf::Model>()),
+      interface_prefix_(interface_prefix) {
   robot_description_ = robot_description;
   if (!model_->initString(robot_description_)) {
     throw std::runtime_error("Failed to parse URDF.");
   }
 
   robot_name_ = get_robot_name_from_urdf();
-  full_robot_state_interface_name_ = robot_name_ + "/" + state_interface_name_;
+  std::string resource_name = interface_prefix_;
+  if (!resource_name.empty() && resource_name.back() == '/') {
+    resource_name.pop_back();
+  }
+  if (resource_name.empty()) {
+    resource_name = robot_name_;
+  }
+  full_robot_state_interface_name_ = resource_name + "/" + state_interface_name_;
   interface_names_.emplace_back(full_robot_state_interface_name_);
 
   gripper_loaded_ = is_gripper_loaded();

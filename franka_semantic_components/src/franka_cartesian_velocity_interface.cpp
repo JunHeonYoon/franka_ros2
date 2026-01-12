@@ -39,8 +39,13 @@ std::vector<double> combineArraysToVector(const Eigen::Vector3d& linear_velocity
 namespace franka_semantic_components {
 
 FrankaCartesianVelocityInterface::FrankaCartesianVelocityInterface(bool command_elbow_active)
+    : FrankaCartesianVelocityInterface(command_elbow_active, "") {}
+
+FrankaCartesianVelocityInterface::FrankaCartesianVelocityInterface(bool command_elbow_active,
+                                                                   const std::string& resource_prefix)
     : FrankaSemanticComponentInterface("cartesian_velocity_command", 0, 6),
-      command_elbow_active_(command_elbow_active) {
+      command_elbow_active_(command_elbow_active),
+      resource_prefix_(resource_prefix) {
   if (command_elbow_active_) {
     command_interface_names_.reserve(full_command_interface_size_);
     command_interfaces_.reserve(full_command_interface_size_);
@@ -50,16 +55,18 @@ FrankaCartesianVelocityInterface::FrankaCartesianVelocityInterface(bool command_
 
   for (const auto& velocity_command_name : hw_cartesian_velocities_names_) {
     auto full_interface_name =
-        velocity_command_name + "/" + cartesian_velocity_command_interface_name_;
+        resource_prefix_ + velocity_command_name + "/" + cartesian_velocity_command_interface_name_;
     command_interface_names_.emplace_back(full_interface_name);
   }
   if (command_elbow_active_) {
     for (const auto& elbow_command_name : hw_elbow_command_names_) {
-      auto full_elbow_command_name = elbow_command_name + "/" + elbow_command_interface_name_;
+      auto full_elbow_command_name =
+          resource_prefix_ + elbow_command_name + "/" + elbow_command_interface_name_;
       command_interface_names_.emplace_back(full_elbow_command_name);
     }
     for (const auto& elbow_state_name : elbow_state_names_) {
-      auto full_elbow_state_name = elbow_state_name + "/" + elbow_state_interface_name_;
+      auto full_elbow_state_name =
+          resource_prefix_ + elbow_state_name + "/" + elbow_state_interface_name_;
       state_interface_names_.emplace_back(full_elbow_state_name);
     }
   }

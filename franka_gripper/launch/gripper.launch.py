@@ -27,10 +27,12 @@ def generate_robot_nodes(context):
     use_fake_hardware = LaunchConfiguration('use_fake_hardware').perform(context)
     arm_id = LaunchConfiguration('arm_id').perform(context)
     namespace = LaunchConfiguration('namespace').perform(context)
+    hand_prefix = LaunchConfiguration('hand_prefix').perform(context)
     # Declare the launch argument names
+    modified_hand_prefix = '' if not hand_prefix else hand_prefix + '_'
     default_joint_name_postfix = '_finger_joint'
-    joint_names_1 = arm_id + default_joint_name_postfix + '1'
-    joint_names_2 = arm_id + default_joint_name_postfix + '2'
+    joint_names_1 = modified_hand_prefix + arm_id + default_joint_name_postfix + '1'
+    joint_names_2 = modified_hand_prefix + arm_id + default_joint_name_postfix + '2'
     joint_names = [joint_names_1, joint_names_2]
 
     nodes = []
@@ -43,7 +45,7 @@ def generate_robot_nodes(context):
         Node(
                 package='franka_gripper',
                 executable='franka_gripper_node',
-                name=['franka_gripper'],
+                name=[modified_hand_prefix + 'franka_gripper'],
                 namespace=namespace,
                 parameters=[{'robot_ip': robot_ip, 'joint_names': joint_names}, gripper_config],
                 condition=UnlessCondition(use_fake_hardware),
@@ -89,6 +91,13 @@ def generate_launch_description():
                 description=(
                     'Namespace for the gripper nodes. If not set, the nodes will not be '
                     'namespaced.'
+                ),
+            ),
+            DeclareLaunchArgument(
+                'hand_prefix',
+                default_value='',
+                description=(
+                    'Prefix for topic name and joint names'
                 ),
             ),
             OpaqueFunction(function=generate_robot_nodes)

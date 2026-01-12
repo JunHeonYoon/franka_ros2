@@ -19,3 +19,8 @@ ament_add_gmock(${PROJECT_NAME}_robot_test franka_robot_test.cpp)
 target_include_directories(${PROJECT_NAME}_robot_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
 
 target_link_libraries(${PROJECT_NAME}_robot_test  ${PROJECT_NAME})
+
+ament_add_gmock(${PROJECT_NAME}_multi_interface_test franka_multi_hardware_interface_test.cpp)
+target_include_directories(${PROJECT_NAME}_multi_interface_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
+
+target_link_libraries(${PROJECT_NAME}_multi_interface_test  ${PROJECT_NAME})

@@ -29,6 +29,9 @@ class FrankaRobotState
     : public semantic_components::SemanticComponentInterface<franka_msgs::msg::FrankaRobotState> {
  public:
   explicit FrankaRobotState(const std::string& name, const std::string& robot_description);
+  explicit FrankaRobotState(const std::string& name,
+                            const std::string& robot_description,
+                            const std::string& interface_prefix);
 
   virtual ~FrankaRobotState() = default;
 
@@ -56,6 +59,7 @@ class FrankaRobotState
 
   std::string robot_description_;
   std::string robot_name_;
+  std::string interface_prefix_;
   const std::string state_interface_name_{"robot_state"};
   std::string full_robot_state_interface_name_;
   bool gripper_loaded_{false};

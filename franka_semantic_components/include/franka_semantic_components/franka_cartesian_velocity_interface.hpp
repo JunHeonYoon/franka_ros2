@@ -45,6 +45,8 @@ class FrankaCartesianVelocityInterface : public FrankaSemanticComponentInterface
    *
    */
   explicit FrankaCartesianVelocityInterface(bool command_elbow_activate);
+  explicit FrankaCartesianVelocityInterface(bool command_elbow_activate,
+                                            const std::string& resource_prefix);
   FrankaCartesianVelocityInterface(const FrankaCartesianVelocityInterface&) = delete;
   FrankaCartesianVelocityInterface& operator=(FrankaCartesianVelocityInterface const&) = delete;
   FrankaCartesianVelocityInterface(FrankaCartesianVelocityInterface&&) = default;
@@ -95,6 +97,7 @@ class FrankaCartesianVelocityInterface : public FrankaSemanticComponentInterface
 
   const size_t full_command_interface_size_{8};
   bool command_elbow_active_;
+  std::string resource_prefix_;
 
   const std::string cartesian_velocity_command_interface_name_{"cartesian_velocity"};
   const std::string elbow_command_interface_name_{"elbow_command"};

@@ -16,6 +16,7 @@
 #include <mutex>
 
 #include <franka/control_tools.h>
+#include <franka/exception.h>
 #include <franka/rate_limiting.h>
 #include <research_interface/robot/rbk_types.h>
 #include <rclcpp/logging.hpp>
@@ -287,8 +288,72 @@ void Robot::writeOnceCartesianPose(const std::array<double, 16>& cartesian_pose,
 
 franka::RobotState Robot::readOnceActiveControl() {
   // When controller is active use active control to read the robot state
-  const auto [current_state, _] = active_control_->readOnce();
-  return current_state;
+  try {
+    const auto [current_state, _] = active_control_->readOnce();
+    return current_state;
+  } catch (const franka::ControlException& e) {
+    auto logger = rclcpp::get_logger("franka_hardware_robot");
+    RCLCPP_ERROR(logger, "Control exception during readOnce: %s", e.what());
+    try {
+      automaticErrorRecovery();
+    } catch (const std::exception& recovery_error) {
+      RCLCPP_ERROR(logger, "Automatic error recovery failed: %s", recovery_error.what());
+      return current_state_;
+    }
+
+    if (!restartActiveControl()) {
+      RCLCPP_ERROR(logger, "Failed to restart active control after recovery.");
+      return current_state_;
+    }
+
+    try {
+      const auto [current_state, _] = active_control_->readOnce();
+      return current_state;
+    } catch (const std::exception& retry_error) {
+      RCLCPP_ERROR(logger, "readOnce after recovery failed: %s", retry_error.what());
+      return current_state_;
+    }
+  } catch (const std::exception& e) {
+    auto logger = rclcpp::get_logger("franka_hardware_robot");
+    RCLCPP_ERROR(logger, "readOnceActiveControl failed: %s", e.what());
+    return current_state_;
+  }
+}
+
+bool Robot::restartActiveControl() {
+  active_control_.reset();
+
+  try {
+    if (effort_interface_active_) {
+      active_control_ = robot_->startTorqueControl();
+      return true;
+    }
+    if (joint_velocity_interface_active_) {
+      active_control_ = robot_->startJointVelocityControl(
+          research_interface::robot::Move::ControllerMode::kJointImpedance);
+      return true;
+    }
+    if (joint_position_interface_active_) {
+      active_control_ = robot_->startJointPositionControl(
+          research_interface::robot::Move::ControllerMode::kJointImpedance);
+      return true;
+    }
+    if (cartesian_velocity_interface_active_) {
+      active_control_ = robot_->startCartesianVelocityControl(
+          research_interface::robot::Move::ControllerMode::kJointImpedance);
+      return true;
+    }
+    if (cartesian_pose_interface_active_) {
+      active_control_ = robot_->startCartesianPoseControl(
+          research_interface::robot::Move::ControllerMode::kJointImpedance);
+      return true;
+    }
+  } catch (const std::exception& e) {
+    auto logger = rclcpp::get_logger("franka_hardware_robot");
+    RCLCPP_ERROR(logger, "Restarting active control failed: %s", e.what());
+  }
+
+  return false;
 }
 
 franka_hardware::Model* Robot::getModel() {

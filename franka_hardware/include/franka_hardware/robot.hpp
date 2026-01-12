@@ -247,6 +247,12 @@ class Robot {
   franka::RobotState readOnceActiveControl();
 
   /**
+   * Restart the currently active control based on the active interface flags.
+   * @return true if a control mode was restarted.
+   */
+  bool restartActiveControl();
+
+  /**
    * The robot will use set of torques until a different set of torques are commanded.
    * @param[in] efforts torque command for each joint.
    */

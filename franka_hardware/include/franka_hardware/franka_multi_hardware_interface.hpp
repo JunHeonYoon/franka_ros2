@@ -98,6 +98,7 @@ namespace franka_hardware
                 franka::RobotState* robot_state_ptr{&robot_state};
                 Model* model_ptr{nullptr};
                 double robot_time_state{0.0};
+                bool comm_constraints_recovery_sent{false};
 
                 // mode flags
                 bool jvel_claimed{false},   jvel_interface_running{false};

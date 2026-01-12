@@ -217,6 +217,7 @@ namespace franka_hardware
             rc.executor->add_node(rc.action_node);
 
             robots_.push_back(std::move(rc));
+            robots_.back().robot_state_ptr = &robots_.back().robot_state;
         }
 
         // ---- validate name_stem uniqueness + prefix collision ----
@@ -336,6 +337,33 @@ namespace franka_hardware
     CallbackReturn FrankaMultiHardwareInterface::on_activate(const rclcpp_lifecycle::State& /*previous_state*/) 
     {
         read(rclcpp::Time(0), rclcpp::Duration(0, 0));  // makes sure that the robot state is properly initialized.
+        for (auto& rc : robots_) 
+        {
+            const bool comm_violation =
+                rc.robot_state.current_errors.communication_constraints_violation ||
+                rc.robot_state.last_motion_errors.communication_constraints_violation;
+            if (comm_violation && !rc.comm_constraints_recovery_sent)
+            {
+                RCLCPP_WARN(getLogger(),
+                            "communication_constraints_violation detected for '%s'; sending automatic error recovery.",
+                            rc.name_stem.c_str());
+                try 
+                {
+                    rc.robot->automaticErrorRecovery();
+                }
+                catch (const franka::Exception& e)
+                {
+                    RCLCPP_ERROR(getLogger(), "Automatic error recovery failed for '%s': %s",
+                                 rc.name_stem.c_str(), e.what());
+                }
+                catch (const std::exception& e)
+                {
+                    RCLCPP_ERROR(getLogger(), "Automatic error recovery failed for '%s': %s",
+                                 rc.name_stem.c_str(), e.what());
+                }
+                rc.comm_constraints_recovery_sent = true;
+            }
+        }
         RCLCPP_INFO(getLogger(), "Started");
         return CallbackReturn::SUCCESS;
     }
@@ -350,6 +378,7 @@ namespace franka_hardware
                 RCLCPP_INFO(getLogger(), "trying to Stop [%u] robot ...", rc.arm_idx);
                 rc.robot->stopRobot();
             }
+            rc.comm_constraints_recovery_sent = false;
         }
         RCLCPP_INFO(getLogger(), "Stopped");
         return CallbackReturn::SUCCESS;

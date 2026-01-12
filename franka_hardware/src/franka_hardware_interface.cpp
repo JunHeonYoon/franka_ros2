@@ -203,6 +203,27 @@ namespace franka_hardware
     CallbackReturn FrankaHardwareInterface::on_activate(const rclcpp_lifecycle::State& /*previous_state*/) 
     {
         read(rclcpp::Time(0), rclcpp::Duration(0, 0));  // makes sure that the robot state is properly initialized.
+        const bool comm_violation =
+            hw_franka_robot_state_.current_errors.communication_constraints_violation ||
+            hw_franka_robot_state_.last_motion_errors.communication_constraints_violation;
+        if (comm_violation && !comm_constraints_recovery_sent_)
+        {
+            RCLCPP_WARN(getLogger(),
+                        "communication_constraints_violation detected; sending automatic error recovery.");
+            try 
+            {
+                robot_->automaticErrorRecovery();
+            }
+            catch (const franka::Exception& e)
+            {
+                RCLCPP_ERROR(getLogger(), "Automatic error recovery failed: %s", e.what());
+            }
+            catch (const std::exception& e)
+            {
+                RCLCPP_ERROR(getLogger(), "Automatic error recovery failed: %s", e.what());
+            }
+            comm_constraints_recovery_sent_ = true;
+        }
         RCLCPP_INFO(getLogger(), "Started");
         return CallbackReturn::SUCCESS;
     }
@@ -211,6 +232,7 @@ namespace franka_hardware
     {
         RCLCPP_INFO(getLogger(), "trying to Stop...");
         robot_->stopRobot();
+        comm_constraints_recovery_sent_ = false;
         RCLCPP_INFO(getLogger(), "Stopped");
         return CallbackReturn::SUCCESS;
     }

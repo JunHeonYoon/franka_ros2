@@ -86,6 +86,7 @@ namespace franka_hardware
             bool first_cartesian_pose_update_{true};
             bool initial_robot_state_update_{true};
             double robot_time_state_{0.0};
+            bool comm_constraints_recovery_sent_{false};
 
             std::shared_ptr<Robot> robot_;
             std::shared_ptr<FrankaParamServiceServer> service_node_;

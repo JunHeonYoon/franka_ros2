@@ -178,10 +178,10 @@ namespace franka_hardware
             rc.user_prefix = (itp != info_.hardware_parameters.end()) ? itp->second : "";
 
             // build stem:
-            // if prefix given => "{prefix}_{arm_id}_"
-            // else            "{arm_id}_"
-            if (!rc.user_prefix.empty()) rc.name_stem = rc.user_prefix + "_" + rc.arm_id + "_";
-            else                         rc.name_stem = rc.arm_id + "_";
+            // if prefix given => "{prefix}_{arm_id}"
+            // else            "{arm_id}"
+            if (!rc.user_prefix.empty()) rc.name_stem = rc.user_prefix + "_" + rc.arm_id;
+            else                         rc.name_stem = rc.arm_id;
 
             // robot_ip (required)
             const std::string key_ip = "robot_" + std::to_string(i) + "_" + kFieldRobotIp;
@@ -236,8 +236,15 @@ namespace franka_hardware
             return CallbackReturn::ERROR;
         }
 
-        // ---- Build joint_map_ : each joint name must follow {stem}joint[1..7] ----
+        // ---- Build joint_map_ : each joint name must follow {stem}_joint[1..7] ----
         joint_map_.clear();
+
+        std::vector<std::string> joint_name_stems;
+        joint_name_stems.reserve(name_stems.size());
+        for (const auto& stem : name_stems)
+        {
+            joint_name_stems.push_back(stem + "_");
+        }
 
         std::vector<std::string> joint_names;
         joint_names.reserve(info_.joints.size());
@@ -248,15 +255,15 @@ namespace franka_hardware
 
         multi_interface_utils::JointMap parsed_joint_map;
         std::string joint_error_message;
-        if (!multi_interface_utils::BuildJointMapStrict(name_stems, joint_names, parsed_joint_map, joint_error_message)) 
+        if (!multi_interface_utils::BuildJointMapStrict(joint_name_stems, joint_names, parsed_joint_map, joint_error_message)) 
         {
             std::string example_message;
             if (!robots_.empty()) 
             {
-                example_message = fmt::format("Examples: '{}joint1'..'{}joint7'", robots_[0].name_stem, robots_[0].name_stem);
+                example_message = fmt::format("Examples: '{}_joint1'..'{}_joint7'", robots_[0].name_stem, robots_[0].name_stem);
                 if (robots_.size() >= 2) 
                 {
-                    example_message += fmt::format(" | '{}joint1'..'{}joint7'", robots_[1].name_stem, robots_[1].name_stem);
+                    example_message += fmt::format(" | '{}_joint1'..'{}_joint7'", robots_[1].name_stem, robots_[1].name_stem);
                 }
             }
             logRclcppFatalRed(getLogger(), fmt::format(
@@ -452,16 +459,16 @@ namespace franka_hardware
             // cartesian pose state: keep legacy "pose_" names and add numeric alias
             for (size_t i = 0; i < 16; ++i) 
             {
-                const std::string pose_name = rc.name_stem + "pose_" + std::to_string(i);
+                const std::string pose_name = rc.name_stem + "_pose_" + std::to_string(i);
                 state_interfaces.emplace_back(hardware_interface::StateInterface(pose_name, k_hw_if_cartesian_pose_state_, &rc.O_T_EE.at(i)));
 
-                const std::string numeric_name = rc.name_stem + std::to_string(i);
+                const std::string numeric_name = rc.name_stem + "_" + std::to_string(i);
                 state_interfaces.emplace_back(hardware_interface::StateInterface(numeric_name, k_hw_if_cartesian_pose_state_, &rc.O_T_EE.at(i)));
             }
 
             // elbow state: unique names
-            state_interfaces.emplace_back(hardware_interface::StateInterface(rc.name_stem + "joint_3_position", k_hw_if_elbow_state_, &rc.elbow.at(0)));
-            state_interfaces.emplace_back(hardware_interface::StateInterface(rc.name_stem + "joint_4_sign", k_hw_if_elbow_state_, &rc.elbow.at(1)));
+            state_interfaces.emplace_back(hardware_interface::StateInterface(rc.name_stem + "_joint_3_position", k_hw_if_elbow_state_, &rc.elbow.at(0)));
+            state_interfaces.emplace_back(hardware_interface::StateInterface(rc.name_stem + "_joint_4_sign", k_hw_if_elbow_state_, &rc.elbow.at(1)));
 
             // robot time
             state_interfaces.emplace_back(hardware_interface::StateInterface(rc.name_stem, "robot_time", &rc.robot_time_state));

@@ -61,7 +61,7 @@ namespace franka_hardware
                 unsigned int arm_idx;
                 std::string robot_ip;
                 std::string user_prefix;   // optional: "left", "right", "0_fr3", ...
-                std::string name_stem;     // computed: "left_fr3_" or "fr3_"
+                std::string name_stem;     // computed: "left_fr3" or "fr3"
 
 
                 std::shared_ptr<Robot> robot;

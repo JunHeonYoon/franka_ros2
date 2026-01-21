@@ -179,6 +179,8 @@ namespace franka_hardware
             static rclcpp::Logger getLogger();
 
             std::string arm_id_{"fr3"};
+            std::string user_prefix_;   // optional: "left", "right", "0", ...
+            std::string name_stem_;     // computed: user_prefix_ + "_" + arm_id_
             const std::string k_robot_state_interface_name{"robot_state"};
             const std::string k_robot_model_interface_name{"robot_model"};
             const size_t max_number_start_interfaces = 45;

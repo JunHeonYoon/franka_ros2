@@ -33,6 +33,7 @@
 const std::string kVersionName = "version";
 const std::string kRobotIpName = "robot_ip";
 const std::string kArmIdName = "arm_id";
+const std::string kPrefixName = "prefix";
 
 namespace 
 {
@@ -174,6 +175,12 @@ namespace franka_hardware
                         "https://github.com/frankarobotics/franka_description");
         }
 
+        auto itp = info_.hardware_parameters.find(kPrefixName);
+        user_prefix_ = (itp != info_.hardware_parameters.end()) ? itp->second : "";
+
+        if (!user_prefix_.empty()) name_stem_ = user_prefix_ + "_" + arm_id_;
+        else                       name_stem_ = arm_id_;
+
         if (!robot_) 
         {
             try 
@@ -313,23 +320,26 @@ namespace franka_hardware
             state_interfaces.emplace_back(StateInterface(info_.joints[i].name, hardware_interface::HW_IF_EFFORT, &hw_efforts_.at(i)));
         }
 
-        state_interfaces.emplace_back(StateInterface(arm_id_, k_robot_state_interface_name, reinterpret_cast<double*>(&hw_franka_robot_state_addr_))); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
-        state_interfaces.emplace_back(StateInterface(arm_id_, k_robot_model_interface_name, reinterpret_cast<double*>(&hw_franka_model_ptr_))); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        state_interfaces.emplace_back(StateInterface(name_stem_, k_robot_state_interface_name, reinterpret_cast<double*>(&hw_franka_robot_state_addr_))); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+        state_interfaces.emplace_back(StateInterface(name_stem_, k_robot_model_interface_name, reinterpret_cast<double*>(&hw_franka_model_ptr_))); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
 
         // cartesian pose state interface 16 element pose matrix
         for (auto i = 0U; i < 16; i++) 
         {
-            state_interfaces.emplace_back(StateInterface(std::to_string(i), k_HW_IF_CARTESIAN_POSE_STATE, &cartesian_pose_state_.at(i)));
+            const std::string pose_name = (user_prefix_.empty()) ? user_prefix_ + "_" + std::to_string(i) : std::to_string(i);
+            state_interfaces.emplace_back(StateInterface(pose_name, k_HW_IF_CARTESIAN_POSE_STATE, &cartesian_pose_state_.at(i)));
         }
 
         // elbow state interface
         for (auto i = 0U; i < elbow_state_names_.size(); i++) 
         {
+            const std::string elbow_name = (user_prefix_.empty()) ? user_prefix_ + "_" + elbow_state_names_.at(i) : elbow_state_names_.at(i);
+
             state_interfaces.emplace_back(
-                StateInterface(elbow_state_names_.at(i), k_HW_IF_ELBOW_STATE, &elbow_state_.at(i)));
+                StateInterface(elbow_name, k_HW_IF_ELBOW_STATE, &elbow_state_.at(i)));
         }
 
-        state_interfaces.emplace_back(StateInterface(arm_id_, "robot_time", &robot_time_state_));
+        state_interfaces.emplace_back(StateInterface(name_stem_, "robot_time", &robot_time_state_));
 
         return state_interfaces;
     }

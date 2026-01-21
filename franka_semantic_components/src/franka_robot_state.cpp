@@ -69,9 +69,7 @@ FrankaRobotState::FrankaRobotState(const std::string& name,
   if (!resource_name.empty() && resource_name.back() == '/') {
     resource_name.pop_back();
   }
-  if (resource_name.empty()) {
-    resource_name = robot_name_;
-  }
+  resource_name = (resource_name.empty()) ? robot_name_ : resource_name + "_" + robot_name_;
   full_robot_state_interface_name_ = resource_name + "/" + state_interface_name_;
   interface_names_.emplace_back(full_robot_state_interface_name_);
 

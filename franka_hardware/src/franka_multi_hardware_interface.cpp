@@ -456,19 +456,15 @@ namespace franka_hardware
             state_interfaces.emplace_back(hardware_interface::StateInterface(rc.name_stem, k_robot_state_interface_name_, reinterpret_cast<double*>(&rc.robot_state_ptr)));  // NOLINT
             state_interfaces.emplace_back(hardware_interface::StateInterface(rc.name_stem, k_robot_model_interface_name_, reinterpret_cast<double*>(&rc.model_ptr)));  // NOLINT
 
-            // cartesian pose state: keep legacy "pose_" names and add numeric alias
             for (size_t i = 0; i < 16; ++i) 
-            {
-                const std::string pose_name = rc.name_stem + "_pose_" + std::to_string(i);
+            {                
+                const std::string pose_name = rc.user_prefix + "_" + std::to_string(i);
                 state_interfaces.emplace_back(hardware_interface::StateInterface(pose_name, k_hw_if_cartesian_pose_state_, &rc.O_T_EE.at(i)));
-
-                const std::string numeric_name = rc.name_stem + "_" + std::to_string(i);
-                state_interfaces.emplace_back(hardware_interface::StateInterface(numeric_name, k_hw_if_cartesian_pose_state_, &rc.O_T_EE.at(i)));
             }
 
             // elbow state: unique names
-            state_interfaces.emplace_back(hardware_interface::StateInterface(rc.name_stem + "_joint_3_position", k_hw_if_elbow_state_, &rc.elbow.at(0)));
-            state_interfaces.emplace_back(hardware_interface::StateInterface(rc.name_stem + "_joint_4_sign", k_hw_if_elbow_state_, &rc.elbow.at(1)));
+            state_interfaces.emplace_back(hardware_interface::StateInterface(rc.user_prefix + "_joint_3_position", k_hw_if_elbow_state_, &rc.elbow.at(0)));
+            state_interfaces.emplace_back(hardware_interface::StateInterface(rc.user_prefix + "_joint_4_sign", k_hw_if_elbow_state_, &rc.elbow.at(1)));
 
             // robot time
             state_interfaces.emplace_back(hardware_interface::StateInterface(rc.name_stem, "robot_time", &rc.robot_time_state));
@@ -803,7 +799,8 @@ namespace franka_hardware
 
         for (size_t candidate_robot_idx = 0; candidate_robot_idx < robots_.size(); ++candidate_robot_idx)
         {
-            const auto& robot_name_stem = robots_[candidate_robot_idx].name_stem;
+            // const auto& robot_name_stem = robots_[candidate_robot_idx].name_stem;
+            const auto& robot_name_stem = robots_[candidate_robot_idx].user_prefix;
             if (robot_name_stem.empty()) continue;
 
             if (resource_name.rfind(robot_name_stem, 0) == 0) // starts_with(robot_name_stem)

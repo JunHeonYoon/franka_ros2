@@ -1,11 +1,15 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cctype>
+#include <condition_variable>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -37,7 +41,7 @@ namespace franka_hardware
             FrankaMultiHardwareInterface& operator=(const FrankaMultiHardwareInterface&) = delete;
             FrankaMultiHardwareInterface(FrankaMultiHardwareInterface&&) = delete;
             FrankaMultiHardwareInterface& operator=(FrankaMultiHardwareInterface&&) = delete;
-            ~FrankaMultiHardwareInterface() override = default;
+            ~FrankaMultiHardwareInterface() override;  // needs to join worker threads
 
             CallbackReturn on_init(const hardware_interface::HardwareInfo& info) override;
             CallbackReturn on_activate(const rclcpp_lifecycle::State& previous_state) override;
@@ -113,7 +117,47 @@ namespace franka_hardware
                 bool first_jpos_update{true};
                 bool first_cpose_update{true};
                 bool first_elbow_update{true};
-            };
+
+                // ---- parallel worker thread synchronization ----
+                // std::mutex/condition_variable are non-movable, so wrap them in a
+                // heap-allocated struct. unique_ptr IS movable -> RobotContext is movable.
+                //
+                // Per-cycle protocol (one exchange per 1 kHz tick):
+                //   Phase A  main -> worker : provide cmd_* buffers, signal CYCLE_BEGIN
+                //   Phase B  worker         : readOnce() -> fill pending_state
+                //                             writeOnce() with the cmd buffers provided
+                //   Phase C  worker -> main : signal CYCLE_DONE
+                //   Phase D  main           : commit pending_state -> robot_state
+                //
+                // READ and WRITE are merged into a single worker wake-up so the total
+                // round-trip is one mutex lock/unlock pair instead of two, keeping the
+                // hot path well under 1 ms even on a loaded system.
+                enum class WorkerCmd { IDLE, CYCLE, SHUTDOWN };
+
+                struct WorkerSync
+                {
+                    // main->worker: "start a cycle"
+                    std::mutex              cmd_mtx;
+                    std::condition_variable cmd_cv;
+                    WorkerCmd               cmd{WorkerCmd::IDLE};
+
+                    // worker->main: "cycle done"
+                    std::mutex              done_mtx;
+                    std::condition_variable done_cv;
+                    bool                    done{false};
+
+                    // State read by worker, committed by main after all workers finish
+                    franka::RobotState      pending_state{};
+
+                    // write_only: set to ERROR if writeOneRobot fails
+                    hardware_interface::return_type cycle_result{hardware_interface::return_type::OK};
+
+                    // Exception transport
+                    std::exception_ptr      worker_exception{nullptr};
+                };
+
+                std::unique_ptr<WorkerSync> sync{std::make_unique<WorkerSync>()};
+            };  // struct RobotContext
 
             struct InterfaceInfoMulti 
             {
@@ -160,6 +204,10 @@ namespace franka_hardware
             // For overly-broad start list detection (scaled by number of robots)
             const size_t max_number_start_interfaces_per_robot_{45};
 
+            // ---------- parallel worker threads (one per robot, persistent) ----------
+            std::vector<std::thread> worker_threads_;
+            bool last_cycle_ok_{true};  // result of last dispatchCycleAndWait(), read by write()
+
             // ---------- helpers ----------
             static rclcpp::Logger getLogger();
 
@@ -170,6 +218,15 @@ namespace franka_hardware
             void initializeCommandsFromState(RobotContext& rc);
 
             hardware_interface::return_type writeOneRobot(RobotContext& rc);
+
+            // Start/stop persistent worker threads
+            void startWorkerThreads();
+            void stopWorkerThreads();
+
+            // Trigger one full READ+WRITE cycle on all worker threads in parallel and
+            // block until every worker signals completion.
+            // Returns false if any worker threw an exception (already logged).
+            bool dispatchCycleAndWait();
     };
 
 }  // namespace franka_hardware

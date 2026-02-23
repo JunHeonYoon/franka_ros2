@@ -1,10 +1,24 @@
 #include "franka_hardware/franka_multi_hardware_interface.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <exception>
 #include <sstream>
 #include <stdexcept>
+
+// parallel worker support
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+// RT priority support
+#include <cerrno>
+#include <cstring>
+#include <pthread.h>
+#include <sched.h>
 
 #include <fmt/core.h>
 #include <franka/exception.h>
@@ -26,6 +40,24 @@ const std::string kFieldRobotIp = "robot_ip";
 
 namespace 
 {
+    bool isEnvEnabled(const char* name)
+    {
+        const char* raw = std::getenv(name);
+        if (raw == nullptr) 
+        {
+            return false;
+        }
+
+        std::string value(raw);
+        std::transform(value.begin(), value.end(), value.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+        return value == "1" || value == "true" || value == "on" || value == "yes";
+    }
+
+    const bool kTimingDiagEnabled = isEnvEnabled("FRANKA_MULTI_TIMING_DIAG");
+    constexpr double kTimingWarnUs = 900.0;
+
     auto logRclcppFatalRed(const rclcpp::Logger& logger, const std::string& msg) 
     {
         RCLCPP_FATAL(logger, "\033[1;31m%s\033[0m", msg.c_str());
@@ -68,6 +100,12 @@ namespace franka_hardware
     {
         // Allow libfranka to use the ROS logger
         franka::logging::addLogger(std::make_shared<RosLibfrankaLogger>(getLogger()));
+    }
+
+    // ---- Destructor: must join worker threads before members are destroyed ----
+    FrankaMultiHardwareInterface::~FrankaMultiHardwareInterface()
+    {
+        stopWorkerThreads();
     }
 
     CallbackReturn FrankaMultiHardwareInterface::on_init(const hardware_interface::HardwareInfo& info) 
@@ -338,11 +376,25 @@ namespace franka_hardware
         RCLCPP_INFO(getLogger(),
                     "FrankaMultiHardwareInterface initialized with %zu robots. Joint mapping validated strictly.",
                     robots_.size());
+        if (kTimingDiagEnabled)
+        {
+            RCLCPP_WARN(getLogger(),
+                        "[timing_diag] FRANKA_MULTI_TIMING_DIAG is enabled; read/write loop timing warnings are active.");
+        }
         return CallbackReturn::SUCCESS;
     }
 
     CallbackReturn FrankaMultiHardwareInterface::on_activate(const rclcpp_lifecycle::State& /*previous_state*/) 
     {
+        // Pre-initialize model pointers so the first read worker doesn't pay the cost
+        for (auto& rc : robots_)
+        {
+            if (rc.model_ptr == nullptr)
+            {
+                rc.model_ptr = rc.robot->getModel();
+            }
+        }
+
         read(rclcpp::Time(0), rclcpp::Duration(0, 0));  // makes sure that the robot state is properly initialized.
         for (auto& rc : robots_) 
         {
@@ -372,12 +424,14 @@ namespace franka_hardware
             }
         }
         RCLCPP_INFO(getLogger(), "Started");
+        startWorkerThreads();
         return CallbackReturn::SUCCESS;
     }
 
     CallbackReturn FrankaMultiHardwareInterface::on_deactivate(const rclcpp_lifecycle::State& /*previous_state*/) 
     {
         RCLCPP_INFO(getLogger(), "Stopping all robots...");
+        stopWorkerThreads();  // join workers BEFORE stopping robots to avoid use-after-stop
         for (auto& rc : robots_) 
         {
             if (rc.robot) 
@@ -391,42 +445,420 @@ namespace franka_hardware
         return CallbackReturn::SUCCESS;
     }
 
-    hardware_interface::return_type FrankaMultiHardwareInterface::read(const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) 
+    // =========================================================================
+    // Parallel worker thread helpers
+    // =========================================================================
+
+    // -------------------------------------------------------------------------
+    // RT priority target: match the ros2_control RT loop default (50).
+    // Workers must be >= RT loop priority so the OS never preempts a worker
+    // while the RT loop thread is blocking on done_cv.wait().
+    // -------------------------------------------------------------------------
+    // Workers must be >= the RT loop priority so the RT loop cannot preempt
+    // a worker while main is blocking in done_cv.wait().
+    // ros2_control RT loop default = 98; workers use 99 (highest SCHED_FIFO).
+    static constexpr int kWorkerRtPriority = 99;
+
+    // Helper: read back and log the actual scheduler policy + priority of a thread.
+    static void logThreadSchedulerInfo(const rclcpp::Logger& logger,
+                                       pthread_t handle,
+                                       size_t robot_idx,
+                                       const std::string& robot_name)
     {
-        for (auto& rc : robots_) 
+        int policy = 0;
+        sched_param actual{};
+        if (pthread_getschedparam(handle, &policy, &actual) == 0)
         {
-            if (rc.model_ptr == nullptr) 
-            {
-                rc.model_ptr = rc.robot->getModel();
-            }
-
-            rc.robot_state = rc.robot->readOnce();
-            rc.robot_time_state = rc.robot_state.time.toSec();
-
-            // initialize command buffers from state for running modes (jump prevention)
-            initializeCommandsFromState(rc);
-
-            // copy states
-            rc.q = rc.robot_state.q;
-            rc.dq = rc.robot_state.dq;
-            rc.tau = rc.robot_state.tau_J;
-            rc.elbow = rc.robot_state.elbow;
-            rc.O_T_EE = rc.robot_state.O_T_EE;
+            const char* policy_str =
+                (policy == SCHED_FIFO)  ? "SCHED_FIFO"  :
+                (policy == SCHED_RR)    ? "SCHED_RR"    :
+                (policy == SCHED_OTHER) ? "SCHED_OTHER" : "UNKNOWN";
+            RCLCPP_INFO(logger,
+                "[RT] Worker[%zu] '%s': policy=%s, priority=%d",
+                robot_idx, robot_name.c_str(), policy_str, actual.sched_priority);
         }
-
-        return hardware_interface::return_type::OK;
+        else
+        {
+            RCLCPP_WARN(logger,
+                "[RT] Worker[%zu] '%s': pthread_getschedparam failed (errno=%d: %s)",
+                robot_idx, robot_name.c_str(), errno, strerror(errno));
+        }
     }
 
-    hardware_interface::return_type FrankaMultiHardwareInterface::write(const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/)   
+    void FrankaMultiHardwareInterface::startWorkerThreads()
     {
-        for (auto& rc : robots_) 
+        if (!worker_threads_.empty())
         {
-            const auto ret = writeOneRobot(rc);
-            if (ret != hardware_interface::return_type::OK) 
+            RCLCPP_DEBUG(getLogger(), "[RT] startWorkerThreads() called but threads already running — skipped.");
+            return;  // already running (idempotent)
+        }
+
+        // ---- Log the calling thread's scheduler info (= ros2_control RT loop) ----
+        {
+            int policy = 0;
+            sched_param param{};
+            if (pthread_getschedparam(pthread_self(), &policy, &param) == 0)
             {
-                return ret;
+                const char* policy_str =
+                    (policy == SCHED_FIFO)  ? "SCHED_FIFO"  :
+                    (policy == SCHED_RR)    ? "SCHED_RR"    :
+                    (policy == SCHED_OTHER) ? "SCHED_OTHER" : "UNKNOWN";
+                RCLCPP_INFO(getLogger(),
+                    "[RT] on_activate caller thread: policy=%s, priority=%d  "
+                    "→ workers will target SCHED_FIFO priority=%d",
+                    policy_str, param.sched_priority, kWorkerRtPriority);
+
+                // Warn if workers would be LOWER priority than this caller.
+                // Note: on_activate is called from a high-priority lifecycle thread (often 99),
+                // but the RT control loop (read/write) typically runs at 98.
+                // Workers at 99 are safe: they beat the RT loop (98) so the loop
+                // cannot preempt a worker while main is in done_cv.wait().
+                if (kWorkerRtPriority < param.sched_priority && policy == SCHED_FIFO)
+                {
+                    RCLCPP_WARN(getLogger(),
+                        "[RT] WARNING: worker priority (%d) < on_activate caller priority (%d). "
+                        "This is usually OK if the RT loop runs lower than this thread. "
+                        "Verify controller_manager RT priority in the log below.",
+                        kWorkerRtPriority, param.sched_priority);
+                }
             }
         }
+
+        worker_threads_.reserve(robots_.size());
+
+        for (size_t i = 0; i < robots_.size(); ++i)
+        {
+            const std::string robot_name = robots_[i].name_stem;  // capture by value for lambda
+
+            // ---- Spawn worker thread ----
+            // The worker handles one full readOnce()+writeOnce() cycle per wake-up.
+            // Merging READ and WRITE into a single CYCLE command halves the number of
+            // mutex lock/unlock pairs per 1 kHz tick and keeps latency predictable.
+            worker_threads_.emplace_back([this, i, robot_name]()
+            {
+                RobotContext& rc = robots_[i];
+
+                while (true)
+                {
+                    // ---- Wait for CYCLE or SHUTDOWN from main thread ----
+                    RobotContext::WorkerCmd cmd;
+                    {
+                        std::unique_lock<std::mutex> lk(rc.sync->cmd_mtx);
+                        rc.sync->cmd_cv.wait(lk, [&rc]
+                        {
+                            return rc.sync->cmd != RobotContext::WorkerCmd::IDLE;
+                        });
+                        cmd = rc.sync->cmd;
+                        rc.sync->cmd = RobotContext::WorkerCmd::IDLE;  // consume immediately
+                    }
+
+                    if (cmd == RobotContext::WorkerCmd::SHUTDOWN)
+                    {
+                        RCLCPP_DEBUG(getLogger(),
+                            "[RT] Worker[%zu] '%s': received SHUTDOWN, exiting loop.",
+                            i, robot_name.c_str());
+                        break;
+                    }
+
+                    // ---- CYCLE: readOnce then writeOnce in the same 1 ms window ----
+                    // (The only non-SHUTDOWN command is CYCLE, so no further branch needed.)
+                    rc.sync->cycle_result = hardware_interface::return_type::OK;
+                    try
+                    {
+                        // Step 1: read current robot state into pending buffer.
+                        //   Main thread commits pending_state → robot_state AFTER all
+                        //   workers finish, so no race with the state interfaces.
+                        rc.sync->pending_state = rc.robot->readOnce();
+
+                        // Step 2: write commands that the controller filled during
+                        //   the previous update() call (cmd_effort/cmd_pos/etc.).
+                        //   readOnce() already advanced libfranka's internal clock,
+                        //   so writeOnce() is within the same 1 ms budget.
+                        rc.sync->cycle_result = writeOneRobot(rc);
+
+                        rc.sync->worker_exception = nullptr;
+                    }
+                    catch (...)
+                    {
+                        rc.sync->worker_exception = std::current_exception();
+                        rc.sync->cycle_result = hardware_interface::return_type::ERROR;
+                    }
+
+                    // ---- Signal cycle completion to main thread ----
+                    {
+                        std::lock_guard<std::mutex> lk(rc.sync->done_mtx);
+                        rc.sync->done = true;
+                    }
+                    rc.sync->done_cv.notify_one();
+                }
+            });
+
+            // ---- Set RT priority on the newly created thread ----
+            pthread_t native = worker_threads_.back().native_handle();
+
+            // Step 1: query the max priority allowed for SCHED_FIFO on this system
+            const int max_fifo_priority = sched_get_priority_max(SCHED_FIFO);
+            const int min_fifo_priority = sched_get_priority_min(SCHED_FIFO);
+
+            if (max_fifo_priority < 0 || min_fifo_priority < 0)
+            {
+                // sched_get_priority_max/min returns -1 on error (e.g. unsupported policy)
+                RCLCPP_ERROR(getLogger(),
+                    "[RT] Worker[%zu] '%s': sched_get_priority_max(SCHED_FIFO) failed "
+                    "(errno=%d: %s). RT priority NOT set. "
+                    "communication_constraints_violation risk is elevated.",
+                    i, robot_name.c_str(), errno, strerror(errno));
+                logThreadSchedulerInfo(getLogger(), native, i, robot_name);
+                continue;
+            }
+
+            // Step 2: clamp requested priority to system limits
+            const int target_priority = std::max(min_fifo_priority,
+                                                  std::min(kWorkerRtPriority, max_fifo_priority));
+            if (target_priority != kWorkerRtPriority)
+            {
+                RCLCPP_WARN(getLogger(),
+                    "[RT] Worker[%zu] '%s': requested priority=%d clamped to system limit [%d, %d] → using %d.",
+                    i, robot_name.c_str(), kWorkerRtPriority,
+                    min_fifo_priority, max_fifo_priority, target_priority);
+            }
+
+            // Step 3: apply SCHED_FIFO with the target priority
+            sched_param rt_param{};
+            rt_param.sched_priority = target_priority;
+            const int ret = pthread_setschedparam(native, SCHED_FIFO, &rt_param);
+
+            if (ret != 0)
+            {
+                // Common failure reasons:
+                //   EPERM  (1) : process lacks CAP_SYS_NICE or rtprio limit in /etc/security/limits.conf
+                //   EINVAL (22): invalid policy or priority value
+                const char* hint =
+                    (ret == EPERM)
+                    ? "Check /etc/security/limits.conf (rtprio limit) and that the user is in the 'realtime' group."
+                    : "Unexpected error — check system RT configuration.";
+
+                RCLCPP_ERROR(getLogger(),
+                    "[RT] Worker[%zu] '%s': pthread_setschedparam(SCHED_FIFO, priority=%d) FAILED "
+                    "(errno=%d: %s). %s "
+                    "Worker will run as SCHED_OTHER. "
+                    "communication_constraints_violation risk is elevated under CPU load.",
+                    i, robot_name.c_str(), target_priority, ret, strerror(ret), hint);
+
+                // Log the fallback (actual) scheduler state so the user knows what they got
+                logThreadSchedulerInfo(getLogger(), native, i, robot_name);
+            }
+            else
+            {
+                RCLCPP_INFO(getLogger(),
+                    "[RT] Worker[%zu] '%s': SCHED_FIFO priority=%d set successfully.",
+                    i, robot_name.c_str(), target_priority);
+
+                // Verify by reading back — confirms the kernel actually applied it
+                logThreadSchedulerInfo(getLogger(), native, i, robot_name);
+            }
+        }
+
+        RCLCPP_INFO(getLogger(),
+            "[RT] All %zu parallel worker threads started. "
+            "RT setup summary logged above — check for any ERROR/WARN lines.",
+            robots_.size());
+    }
+
+    void FrankaMultiHardwareInterface::stopWorkerThreads()
+    {
+        if (worker_threads_.empty())
+        {
+            RCLCPP_DEBUG(getLogger(), "[RT] stopWorkerThreads() called but no threads running — skipped.");
+            return;
+        }
+
+        RCLCPP_INFO(getLogger(), "[RT] Sending SHUTDOWN to %zu worker threads...", robots_.size());
+
+        for (size_t i = 0; i < robots_.size(); ++i)
+        {
+            auto& rc = robots_[i];
+            {
+                std::lock_guard<std::mutex> lk(rc.sync->cmd_mtx);
+                rc.sync->cmd = RobotContext::WorkerCmd::SHUTDOWN;
+            }
+            rc.sync->cmd_cv.notify_one();
+            RCLCPP_DEBUG(getLogger(), "[RT] Worker[%zu] '%s': SHUTDOWN signal sent.",
+                i, rc.name_stem.c_str());
+        }
+
+        for (size_t i = 0; i < worker_threads_.size(); ++i)
+        {
+            if (worker_threads_[i].joinable())
+            {
+                RCLCPP_DEBUG(getLogger(), "[RT] Joining worker[%zu] '%s'...",
+                    i, robots_[i].name_stem.c_str());
+                worker_threads_[i].join();
+                RCLCPP_DEBUG(getLogger(), "[RT] Worker[%zu] '%s': joined.",
+                    i, robots_[i].name_stem.c_str());
+            }
+        }
+        worker_threads_.clear();
+        RCLCPP_INFO(getLogger(), "[RT] All parallel worker threads stopped and joined.");
+    }
+
+    // =========================================================================
+    // dispatchCycleAndWait
+    //   Triggers one READ+WRITE cycle on every worker simultaneously,
+    //   then blocks until all workers signal completion.
+    //   Returns false if any worker threw (exception already logged).
+    // =========================================================================
+    bool FrankaMultiHardwareInterface::dispatchCycleAndWait()
+    {
+        // ── Phase 1: arm all workers ────────────────────────────────────────
+        for (auto& rc : robots_)
+        {
+            std::lock_guard<std::mutex> lk(rc.sync->done_mtx);
+            rc.sync->done = false;
+            rc.sync->worker_exception = nullptr;
+        }
+
+        // ── Phase 2: fire all workers simultaneously ────────────────────────
+        // Dispatch is done AFTER arming done=false so workers cannot finish
+        // and signal before main starts waiting.
+        for (auto& rc : robots_)
+        {
+            {
+                std::lock_guard<std::mutex> lk(rc.sync->cmd_mtx);
+                rc.sync->cmd = RobotContext::WorkerCmd::CYCLE;
+            }
+            rc.sync->cmd_cv.notify_one();
+        }
+
+        // ── Phase 3: wait for all workers ──────────────────────────────────
+        bool any_exception = false;
+        for (auto& rc : robots_)
+        {
+            std::unique_lock<std::mutex> lk(rc.sync->done_mtx);
+            rc.sync->done_cv.wait(lk, [&rc]{ return rc.sync->done; });
+
+            if (rc.sync->worker_exception)
+            {
+                any_exception = true;
+                try { std::rethrow_exception(rc.sync->worker_exception); }
+                catch (const std::exception& e)
+                {
+                    RCLCPP_ERROR(getLogger(),
+                        "[RT] Worker '%s' threw: %s", rc.name_stem.c_str(), e.what());
+                }
+                catch (...)
+                {
+                    RCLCPP_ERROR(getLogger(),
+                        "[RT] Worker '%s' threw unknown exception", rc.name_stem.c_str());
+                }
+            }
+        }
+
+        // ── Phase 4: commit state (only if no exception) ────────────────────
+        if (!any_exception)
+        {
+            for (auto& rc : robots_)
+            {
+                rc.robot_state      = rc.sync->pending_state;
+                rc.robot_time_state = rc.robot_state.time.toSec();
+                initializeCommandsFromState(rc);
+                rc.q     = rc.robot_state.q;
+                rc.dq    = rc.robot_state.dq;
+                rc.tau   = rc.robot_state.tau_J;
+                rc.elbow = rc.robot_state.elbow;
+                rc.O_T_EE= rc.robot_state.O_T_EE;
+            }
+        }
+
+        return !any_exception;
+    }
+
+    // =========================================================================
+    // read() — kicks off parallel CYCLE (read+write merged)
+    //   ros2_control calls read() then write() every tick.
+    //   We fire the workers in read() and just harvest results in write()
+    //   to avoid two separate round-trips per 1 ms tick.
+    // =========================================================================
+    hardware_interface::return_type FrankaMultiHardwareInterface::read(
+        const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/)
+    {
+        // ── Fallback: no workers yet (bootstrap call in on_activate) ─────────
+        if (worker_threads_.empty())
+        {
+            for (auto& rc : robots_)
+            {
+                rc.robot_state      = rc.robot->readOnce();
+                rc.robot_time_state = rc.robot_state.time.toSec();
+                initializeCommandsFromState(rc);
+                rc.q     = rc.robot_state.q;
+                rc.dq    = rc.robot_state.dq;
+                rc.tau   = rc.robot_state.tau_J;
+                rc.elbow = rc.robot_state.elbow;
+                rc.O_T_EE= rc.robot_state.O_T_EE;
+            }
+            return hardware_interface::return_type::OK;
+        }
+
+        // ── Normal path: fire workers and immediately wait ────────────────────
+        // read() and write() are separate ros2_control calls, but we collapse
+        // them into one worker round-trip here.  write() becomes a no-op.
+        const auto t0 =
+            kTimingDiagEnabled ? std::chrono::steady_clock::now()
+                               : std::chrono::steady_clock::time_point{};
+
+        const bool ok = dispatchCycleAndWait();
+
+        if (kTimingDiagEnabled)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            const double us = std::chrono::duration<double, std::micro>(now - t0).count();
+            static auto last_warn = std::chrono::steady_clock::time_point{};
+            static bool warned = false;
+            if (us > kTimingWarnUs && (!warned || (now - last_warn) > std::chrono::milliseconds(500)))
+            {
+                RCLCPP_WARN(getLogger(),
+                    "[timing_diag] parallel cycle (read+write) total=%.1f us "
+                    "(threshold %.1f us, N=%zu robots)",
+                    us, kTimingWarnUs, robots_.size());
+                warned = true;
+                last_warn = now;
+            }
+        }
+
+        // Store result so write() can return it
+        last_cycle_ok_ = ok;
+        return ok ? hardware_interface::return_type::OK : hardware_interface::return_type::ERROR;
+    }
+
+    // =========================================================================
+    // write() — workers already finished in read(); just check stored result
+    // =========================================================================
+    hardware_interface::return_type FrankaMultiHardwareInterface::write(
+        const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/)
+    {
+        // Fallback: workers not running
+        if (worker_threads_.empty())
+        {
+            for (auto& rc : robots_)
+            {
+                const auto ret = writeOneRobot(rc);
+                if (ret != hardware_interface::return_type::OK)
+                    return ret;
+            }
+            return hardware_interface::return_type::OK;
+        }
+
+        // Normal path: cycle already completed in read().
+        // Check per-robot write results.
+        if (!last_cycle_ok_)
+            return hardware_interface::return_type::ERROR;
+
+        for (auto& rc : robots_)
+        {
+            if (rc.sync->cycle_result != hardware_interface::return_type::OK)
+                return rc.sync->cycle_result;
+        }
+
         return hardware_interface::return_type::OK;
     }
 
@@ -686,7 +1118,35 @@ namespace franka_hardware
             // effort
             if (!rc.effort_interface_running && rc.effort_claimed) 
             {
-                std::fill(rc.cmd_effort.begin(), rc.cmd_effort.end(), 0.0);
+                // ── SAFE EFFORT INIT ──────────────────────────────────────
+                // 0으로 초기화하면 gravity compensation 없이 로봇이 떨어짐.
+                // 현재 robot_state의 gravity torque (tau_J - tau_ext)를 초기값으로
+                // 사용하면 컨트롤러가 첫 번째 명령을 세팅하기 전까지 자세 유지.
+                // robot_state.tau_J: measured joint torques (includes gravity)
+                // robot_state.q가 유효한 경우에만 사용, 아니면 0
+                if (rc.robot_state.q[0] != 0.0 || rc.robot_state.q[1] != 0.0)
+                {
+                    // tau_J는 현재 측정된 토크 (gravity 포함). 이를 초기 effort로 사용.
+                    // 컨트롤러가 올바른 값을 세팅하기 전 1~2 사이클 동안 자세 유지.
+                    for (size_t j = 0; j < rc.cmd_effort.size(); ++j)
+                    {
+                        rc.cmd_effort[j] = rc.robot_state.tau_J[j];
+                    }
+                    RCLCPP_INFO(getLogger(),
+                        "Robot '%s': effort interface activated with gravity-compensating init torques "
+                        "[%.1f, %.1f, %.1f, %.1f, %.1f, %.1f, %.1f] Nm",
+                        rc.name_stem.c_str(),
+                        rc.cmd_effort[0], rc.cmd_effort[1], rc.cmd_effort[2], rc.cmd_effort[3],
+                        rc.cmd_effort[4], rc.cmd_effort[5], rc.cmd_effort[6]);
+                }
+                else
+                {
+                    std::fill(rc.cmd_effort.begin(), rc.cmd_effort.end(), 0.0);
+                    RCLCPP_WARN(getLogger(),
+                        "Robot '%s': effort interface activated but robot_state not yet valid — "
+                        "initializing to 0 torque. Ensure read() has been called first.",
+                        rc.name_stem.c_str());
+                }
                 rc.robot->stopRobot();
                 rc.robot->initializeTorqueInterface();
                 rc.effort_interface_running = true;

@@ -181,6 +181,7 @@
   joint_velocity_example_controller:
     ros__parameters:
       arm_id: "fr3"
+      gazebo: true  # Sim only: skip real-robot collision-behavior service call
 
 /**:
   joint_state_broadcaster:
@@ -195,11 +196,6 @@
         - fr3_joint6
         - fr3_joint7
 
-/**:
-  joint_velocity_example_controller:
-    ros__parameters:
-      arm_id: "fr3"
- 
 /**:
   model_example_controller:
     ros__parameters:

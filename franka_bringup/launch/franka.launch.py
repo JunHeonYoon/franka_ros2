@@ -75,7 +75,7 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.actions import OpaqueFunction, Shutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.conditions import UnlessCondition, IfCondition
-from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
@@ -98,6 +98,7 @@ def generate_robot_nodes(context):
             'arm_prefix': LaunchConfiguration('arm_prefix').perform(context),
             'robot_ip': LaunchConfiguration('robot_ip').perform(context),
             'hand': load_gripper_launch_configuration,
+            'use_mujoco': LaunchConfiguration('use_mujoco').perform(context),
             'use_fake_hardware': LaunchConfiguration('use_fake_hardware').perform(context),
             'fake_sensor_commands': LaunchConfiguration('fake_sensor_commands').perform(context),
         }
@@ -166,7 +167,12 @@ def generate_robot_nodes(context):
                 'robot_ip': LaunchConfiguration('robot_ip').perform(context),
                 'use_fake_hardware': LaunchConfiguration('use_fake_hardware').perform(context),
             }.items(),
-            condition=IfCondition(LaunchConfiguration('load_gripper')),
+            condition=IfCondition(
+                PythonExpression([
+                    "'", LaunchConfiguration('load_gripper'), "' == 'true' and '",
+                    LaunchConfiguration('use_mujoco'), "' != 'true'"
+                ])
+            ),
         ),
     ]
 
@@ -196,6 +202,9 @@ def generate_launch_description():
         DeclareLaunchArgument('load_gripper',
                               default_value='false',
                               description='Use Franka Gripper as an end-effector'),
+        DeclareLaunchArgument('use_mujoco',
+                              default_value='false',
+                              description='Use Mujoco hardware interface'),
         DeclareLaunchArgument('use_fake_hardware',
                               default_value='false',
                               description='Use fake hardware'),

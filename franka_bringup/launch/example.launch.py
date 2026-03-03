@@ -73,10 +73,14 @@ from launch_utils import load_yaml  # noqa: E402
 def generate_robot_nodes(context):
     config_file = LaunchConfiguration('robot_config_file').perform(context)
     controller_name = LaunchConfiguration('controller_name').perform(context)
+    use_mujoco_default = LaunchConfiguration('use_mujoco').perform(context)
+    load_gripper_arg = LaunchConfiguration('load_gripper').perform(context)
     configs = load_yaml(config_file)
     nodes = []
     for item_name, config in configs.items():
         namespace = config['namespace']
+        use_mujoco = str(config.get('use_mujoco', use_mujoco_default))
+        load_gripper = load_gripper_arg if load_gripper_arg.lower() != 'config' else str(config['load_gripper'])
         nodes.append(
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(
@@ -90,7 +94,8 @@ def generate_robot_nodes(context):
                     'namespace': str(namespace),
                     'urdf_file': str(config['urdf_file']),
                     'robot_ip': str(config['robot_ip']),
-                    'load_gripper': str(config['load_gripper']),
+                    'load_gripper': load_gripper,
+                    'use_mujoco': use_mujoco,
                     'use_fake_hardware': str(config['use_fake_hardware']),
                     'fake_sensor_commands': str(config['fake_sensor_commands']),
                     'joint_state_rate': str(config['joint_state_rate']),
@@ -143,6 +148,16 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'controller_name',
             description='Name of the controller to spawn (required, no default)',
+        ),
+        DeclareLaunchArgument(
+            'use_mujoco',
+            default_value='false',
+            description='Use Mujoco hardware interface',
+        ),
+        DeclareLaunchArgument(
+            'load_gripper',
+            default_value='config',
+            description='Override gripper loading ("true", "false", or "config")',
         ),
         OpaqueFunction(function=generate_robot_nodes),
     ])

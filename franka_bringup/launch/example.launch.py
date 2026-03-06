@@ -60,6 +60,11 @@ package_share = get_package_share_directory('franka_bringup')
 utils_path = os.path.join(package_share, '..', '..', 'lib', 'franka_bringup', 'utils')
 sys.path.append(os.path.abspath(utils_path))
 
+franka_description_share = get_package_share_directory('franka_description')
+default_mjcf_file = os.path.join(
+    franka_description_share, 'mjcf', 'robots', 'fr3', 'fr3.xml.xacro'
+)
+
 from launch_utils import load_yaml  # noqa: E402
 
 # Iterates over the uncommented lines in file specified by the robot_config_file parameter.
@@ -75,12 +80,16 @@ def generate_robot_nodes(context):
     controller_name = LaunchConfiguration('controller_name').perform(context)
     use_mujoco_default = LaunchConfiguration('use_mujoco').perform(context)
     load_gripper_arg = LaunchConfiguration('load_gripper').perform(context)
+    mjcf_file_arg = LaunchConfiguration('mjcf_file').perform(context)
     configs = load_yaml(config_file)
     nodes = []
     for item_name, config in configs.items():
         namespace = config['namespace']
         use_mujoco = str(config.get('use_mujoco', use_mujoco_default))
         load_gripper = load_gripper_arg if load_gripper_arg.lower() != 'config' else str(config['load_gripper'])
+        mjcf_file = mjcf_file_arg if mjcf_file_arg else str(config.get('mjcf_file', ''))
+        if use_mujoco.lower() == 'true' and not mjcf_file:
+            mjcf_file = default_mjcf_file
         nodes.append(
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(
@@ -96,6 +105,7 @@ def generate_robot_nodes(context):
                     'robot_ip': str(config['robot_ip']),
                     'load_gripper': load_gripper,
                     'use_mujoco': use_mujoco,
+                    'mjcf_file': mjcf_file,
                     'use_fake_hardware': str(config['use_fake_hardware']),
                     'fake_sensor_commands': str(config['fake_sensor_commands']),
                     'joint_state_rate': str(config['joint_state_rate']),
@@ -153,6 +163,11 @@ def generate_launch_description():
             'use_mujoco',
             default_value='false',
             description='Use Mujoco hardware interface',
+        ),
+        DeclareLaunchArgument(
+            'mjcf_file',
+            default_value='',
+            description='Path to MuJoCo scene xacro (use_mujoco=true, empty=use package default)',
         ),
         DeclareLaunchArgument(
             'load_gripper',

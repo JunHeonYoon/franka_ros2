@@ -69,6 +69,7 @@
 ############################################################################
 
 
+import os
 import xacro
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
@@ -87,9 +88,23 @@ from launch_ros.substitutions import FindPackageShare
 def generate_robot_nodes(context):
     load_gripper_launch_configuration = LaunchConfiguration('load_gripper').perform(context)
     load_gripper = load_gripper_launch_configuration.lower() == 'true'
+    use_mujoco = LaunchConfiguration('use_mujoco').perform(context)
     urdf_path = PathJoinSubstitution([
         FindPackageShare('franka_description'), 'robots', LaunchConfiguration('urdf_file')
     ]).perform(context)
+    
+    mjcf_file = LaunchConfiguration('mjcf_file').perform(context)
+    if mjcf_file:
+        if os.path.isabs(mjcf_file):
+            mjcf_path = mjcf_file
+        else:
+            mjcf_path = PathJoinSubstitution([
+                FindPackageShare('franka_description'), 'mjcf', 'robots', mjcf_file
+            ]).perform(context)
+    else:
+        mjcf_path = ''
+
+
     robot_description = xacro.process_file(
         urdf_path,
         mappings={
@@ -98,7 +113,8 @@ def generate_robot_nodes(context):
             'arm_prefix': LaunchConfiguration('arm_prefix').perform(context),
             'robot_ip': LaunchConfiguration('robot_ip').perform(context),
             'hand': load_gripper_launch_configuration,
-            'use_mujoco': LaunchConfiguration('use_mujoco').perform(context),
+            'use_mujoco': use_mujoco,
+            'mujoco_scene_xacro_path': mjcf_path,
             'use_fake_hardware': LaunchConfiguration('use_fake_hardware').perform(context),
             'fake_sensor_commands': LaunchConfiguration('fake_sensor_commands').perform(context),
         }
@@ -156,7 +172,12 @@ def generate_robot_nodes(context):
             namespace=namespace,
             arguments=['franka_robot_state_broadcaster'],
             parameters=[{'arm_id': LaunchConfiguration('arm_id').perform(context)}],
-            condition=UnlessCondition(LaunchConfiguration('use_fake_hardware')),
+            condition=IfCondition(
+                PythonExpression([
+                    "'", LaunchConfiguration('use_fake_hardware'), "' == 'false' and '",
+                    LaunchConfiguration('use_mujoco'), "' != 'true'"
+                ])
+            ),
             output='screen',
         ),
         IncludeLaunchDescription(
@@ -205,6 +226,9 @@ def generate_launch_description():
         DeclareLaunchArgument('use_mujoco',
                               default_value='false',
                               description='Use Mujoco hardware interface'),
+        DeclareLaunchArgument('mjcf_file',
+                              default_value='fr3/fr3.xml.xacro',
+                              description='Path to MJCF xacro file (use_mujoco=true)'),
         DeclareLaunchArgument('use_fake_hardware',
                               default_value='false',
                               description='Use fake hardware'),

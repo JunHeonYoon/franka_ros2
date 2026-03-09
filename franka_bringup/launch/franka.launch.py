@@ -92,18 +92,9 @@ def generate_robot_nodes(context):
     urdf_path = PathJoinSubstitution([
         FindPackageShare('franka_description'), 'robots', LaunchConfiguration('urdf_file')
     ]).perform(context)
-    
-    mjcf_file = LaunchConfiguration('mjcf_file').perform(context)
-    if mjcf_file:
-        if os.path.isabs(mjcf_file):
-            mjcf_path = mjcf_file
-        else:
-            mjcf_path = PathJoinSubstitution([
-                FindPackageShare('franka_description'), 'mjcf', 'robots', mjcf_file
-            ]).perform(context)
-    else:
-        mjcf_path = ''
-
+    mjcf_path = PathJoinSubstitution([
+        FindPackageShare('franka_description'), 'mjcf', 'robots', LaunchConfiguration('mjcf_file')
+    ]).perform(context)
 
     robot_description = xacro.process_file(
         urdf_path,
@@ -114,7 +105,6 @@ def generate_robot_nodes(context):
             'robot_ip': LaunchConfiguration('robot_ip').perform(context),
             'hand': load_gripper_launch_configuration,
             'use_mujoco': use_mujoco,
-            'mujoco_scene_xacro_path': mjcf_path,
             'use_fake_hardware': LaunchConfiguration('use_fake_hardware').perform(context),
             'fake_sensor_commands': LaunchConfiguration('fake_sensor_commands').perform(context),
         }
@@ -127,22 +117,41 @@ def generate_robot_nodes(context):
     joint_state_publisher_sources = ['franka/joint_states', 'franka_gripper/joint_states']
     joint_state_rate = int(LaunchConfiguration('joint_state_rate').perform(context))
 
+    cm_params = [
+        controllers_yaml,
+        {'robot_description': robot_description},
+        {'load_gripper': load_gripper},
+    ]
+    if use_mujoco.lower() == 'true':
+        xacro_args = ' arm_id:=' + LaunchConfiguration('arm_id').perform(context)
+        xacro_args += ' arm_prefix:=' + LaunchConfiguration('arm_prefix').perform(context)
+        xacro_args += ' hand:=' + load_gripper_launch_configuration
+        cm_params.extend([
+            {'mujoco_scene_xacro_path': mjcf_path},
+            {'mujoco_scene_xacro_args': xacro_args},
+        ])
+
+    # When using MuJoCo, robot_state_publisher subscribes directly to franka/joint_states
+    # (joint_state_broadcaster output) to avoid invalid JointState messages from
+    # joint_state_publisher publishing empty messages before any source has sent data.
+    # For real hardware, no remapping needed (robot_state_publisher subscribes to joint_states
+    # which joint_state_publisher merges from arm + gripper sources).
+    rsp_remappings = [('joint_states', 'franka/joint_states')] if use_mujoco.lower() == 'true' else []
+
     nodes = [
         Node(
             package='robot_state_publisher',
             executable='robot_state_publisher',
             namespace=namespace,
             parameters=[{'robot_description': robot_description}],
+            remappings=rsp_remappings,
             output='screen',
         ),
         Node(
             package='controller_manager',
             executable='ros2_control_node',
             namespace=namespace,
-            parameters=[
-                controllers_yaml,
-                {'robot_description': robot_description},
-                {'load_gripper': load_gripper}],
+            parameters=cm_params,
             remappings=[('joint_states', joint_state_publisher_sources[0])],
             output='screen',
             on_exit=Shutdown(),
@@ -158,6 +167,7 @@ def generate_robot_nodes(context):
                 'use_robot_description': False,
             }],
             output='screen',
+            condition=UnlessCondition(PythonExpression(["'", LaunchConfiguration('use_mujoco'), "' == 'true'"])),
         ),
         Node(
             package='controller_manager',

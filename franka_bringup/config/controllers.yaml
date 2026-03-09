@@ -176,6 +176,7 @@
   joint_position_example_controller:
     ros__parameters:
       arm_id: "fr3"
+      gazebo: true  # Sim only: use elapsed_time instead of robot_time state interface
 
 /**:
   joint_velocity_example_controller:

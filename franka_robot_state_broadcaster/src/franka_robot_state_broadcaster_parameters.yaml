@@ -3,3 +3,7 @@ franka_robot_state_broadcaster:
     type: string,
     default_value: "panda",
   }
+  interface_prefix: {
+    type: string,
+    default_value: "",
+  }

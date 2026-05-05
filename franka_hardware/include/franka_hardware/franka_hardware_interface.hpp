@@ -64,15 +64,19 @@ class FrankaHardwareInterface : public hardware_interface::SystemInterface {
   std::shared_ptr<FrankaExecutor> executor_;
 
 
-  // Commands
+  // Interface name constants (gpio-based, matches franka_arm.ros2_control.xacro)
+  const std::string k_HW_IF_CARTESIAN_VELOCITY{"cartesian_velocity"};
+  const std::string k_HW_IF_CARTESIAN_POSE_COMMAND{"cartesian_pose_command"};
+  const std::string k_HW_IF_ELBOW_COMMAND{"elbow_command"};
 
+  // Commands
   std::array<std::string, 16> cartesian_matrix_names{"00","01","02","03","04","05","06","07","08","09","10","11","12","13","14","15"};
-  std::array<std::string, 6> cartesian_velocity_command_names{"tx","ty","tz","omega_x","omega_y","omega_z"};
   std::array<double, kNumberOfJoints> hw_commands_joint_effort{0, 0, 0, 0, 0, 0, 0};
   std::array<double, kNumberOfJoints> hw_commands_joint_position{0, 0, 0, 0, 0, 0, 0};
   std::array<double, kNumberOfJoints> hw_commands_joint_velocity{0, 0, 0, 0, 0, 0, 0};
   std::array<double, 16> hw_commands_cartesian_position;
   std::array<double, 6> hw_commands_cartesian_velocity;
+  std::array<double, 2> hw_elbow_command_{0, 0};
  
   ControlMode control_mode_ = ControlMode::None;
   // States
@@ -85,13 +89,16 @@ class FrankaHardwareInterface : public hardware_interface::SystemInterface {
   franka::RobotState hw_franka_robot_state_;
   franka::RobotState* hw_franka_robot_state_addr_ = &hw_franka_robot_state_;
   Model* hw_franka_model_ptr_ = nullptr;
+  double robot_time_state_{0.0};
   
   bool effort_interface_claimed_ = false;
   bool effort_interface_running_ = false;
 
   static rclcpp::Logger getLogger();
 
-  const std::string k_robot_name{"panda"};
+  std::string arm_id_{"panda"};
+  std::string user_prefix_{""};
+  std::string name_stem_{"panda"};
   const std::string k_robot_state_interface_name{"robot_state"};
   const std::string k_robot_model_interface_name{"robot_model"};
 };

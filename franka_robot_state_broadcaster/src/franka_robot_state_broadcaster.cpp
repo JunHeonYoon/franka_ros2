@@ -19,11 +19,31 @@
 #include "std_msgs/msg/header.hpp"
 
 namespace franka_robot_state_broadcaster {
+  
+// Override trylock to customize the locking mechanism
+// You are excused for wondering why this is necessary.
+// RealtimePublisher::trylock() failure is highly likely due to the 1kHz publish rate.
+// Here we force the scheduler to yield our thread, rescheduling in [sleep_time_] microseconds.
+// After [try_count_] attempts, we give up. Failure to ever gain Lock results in an error message.
+// Hopefully, the next call to update() will be successful.
+bool FrankaRobotStateBroadcaster::FrankaRobotStateRealtimePublisher::trylock() {
+  int count{0};
+  while (++count <= try_count_ &&
+         !realtime_tools::RealtimePublisher<franka_msgs::msg::FrankaState>::trylock()) {
+    std::this_thread::sleep_for(std::chrono::microseconds(sleep_time_));
+  }
+  return count <= try_count_;
+}
 
 controller_interface::CallbackReturn FrankaRobotStateBroadcaster::on_init() {
   try {
     auto_declare<std::string>("arm_id", "panda");
+    auto_declare<std::string>("interface_prefix", "");
     auto_declare<int>("frequency", 30);
+    auto_declare<int>(kLockTryCount, kLock_try_count);
+    auto_declare<int>(kLockSleepInterval, kLock_sleep_interval);
+    auto_declare<bool>(kLockLogError, kLock_log_error);
+    auto_declare<bool>(kLockUpdateSuccess, kLock_update_success);
 
   } catch (const std::exception& e) {
     fprintf(stderr, "Exception thrown during init stage with message: %s \n", e.what());
@@ -36,18 +56,30 @@ controller_interface::CallbackReturn FrankaRobotStateBroadcaster::on_init() {
 controller_interface::CallbackReturn FrankaRobotStateBroadcaster::on_configure(
     const rclcpp_lifecycle::State& /*previous_state*/) {
   arm_id = get_node()->get_parameter("arm_id").as_string();
+  interface_prefix = get_node()->get_parameter("interface_prefix").as_string();
   frequency = get_node()->get_parameter("frequency").as_int();
 
+  lock_log_error_ = get_node()->get_parameter(kLockLogError).as_bool();
+  lock_update_success_ = get_node()->get_parameter(kLockUpdateSuccess).as_bool();
+
+  const int try_count = get_node()->get_parameter(kLockTryCount).as_int();
+  const int sleep_time = get_node()->get_parameter(kLockSleepInterval).as_int();
+
+  if (try_count < 0 || sleep_time < 0) {
+    RCLCPP_ERROR(get_node()->get_logger(),
+                 "lock_try_count AND lock_sleep_interval must be greater than 0");
+    return CallbackReturn::ERROR;
+  }
+
   franka_robot_state = std::make_unique<franka_semantic_components::FrankaRobotState>(
-      franka_semantic_components::FrankaRobotState(arm_id + "/" + state_interface_name, arm_id));
+      franka_semantic_components::FrankaRobotState(arm_id + "/" + state_interface_name, arm_id,
+                                                   interface_prefix));
 
   try {
     franka_state_publisher = get_node()->create_publisher<franka_msgs::msg::FrankaState>(
         "~/" + state_interface_name, rclcpp::SystemDefaultsQoS());
     realtime_franka_state_publisher =
-        std::make_shared<realtime_tools::RealtimePublisher<franka_msgs::msg::FrankaState>>(
-            franka_state_publisher);
-    ;
+        std::make_shared<FrankaRobotStateRealtimePublisher>(franka_state_publisher, try_count, sleep_time);
   } catch (const std::exception& e) {
     fprintf(stderr,
             "Exception thrown during publisher creation at configure stage with message : %s \n",
@@ -101,7 +133,14 @@ controller_interface::return_type FrankaRobotStateBroadcaster::update(
     return controller_interface::return_type::OK;
 
   } else {
-    return controller_interface::return_type::ERROR;
+    if (lock_log_error_) {
+      RCLCPP_ERROR(get_node()->get_logger(),
+                   "Failed to lock the realtime publisher after %d attempts",
+                   realtime_franka_state_publisher->try_count());
+    }
+
+    return lock_update_success_ ? controller_interface::return_type::OK
+                                : controller_interface::return_type::ERROR;
   }
 }
 

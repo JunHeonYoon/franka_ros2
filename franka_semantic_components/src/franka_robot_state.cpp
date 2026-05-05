@@ -147,19 +147,28 @@ franka_msgs::msg::Errors errorsToMessage(const franka::Errors& error) {
 
 namespace franka_semantic_components {
 
-FrankaRobotState::FrankaRobotState(const std::string& name, const std::string& robot_name) : SemanticComponentInterface(name, 1) {
-  interface_names_.emplace_back(name_);
+FrankaRobotState::FrankaRobotState(const std::string& name, const std::string& robot_name,
+                                   const std::string& interface_prefix)
+    : SemanticComponentInterface(name, 1) {
   robot_name_ = robot_name;
-  // TODO: Set default values to NaN
+
+  std::string prefix = interface_prefix;
+  if (!prefix.empty() && prefix.back() == '/') {
+    prefix.pop_back();
+  }
+  std::string resource_name = prefix.empty() ? robot_name_ : prefix + "_" + robot_name_;
+  full_interface_name_ = resource_name + "/" + state_interface_name_;
+
+  // Override the default interface name so state_interface_configuration() requests the correct key
+  interface_names_.clear();
+  interface_names_.emplace_back(full_interface_name_);
 }
 
 bool FrankaRobotState::get_values_as_message(franka_msgs::msg::FrankaState& message) {
-  const std::string full_interface_name = robot_name_ + "/" + state_interface_name_;
-
   auto franka_state_interface =
       std::find_if(state_interfaces_.cbegin(), state_interfaces_.cend(),
-                   [&full_interface_name](const auto& interface) {
-                     return interface.get().get_name() == full_interface_name;
+                   [this](const auto& interface) {
+                     return interface.get().get_name() == full_interface_name_;
                    });
 
   if (franka_state_interface != state_interfaces_.end()) {

@@ -52,14 +52,15 @@ std::vector<StateInterface> FrankaHardwareInterface::export_state_interfaces() {
   }
 
   state_interfaces.emplace_back(StateInterface(
-      k_robot_name, k_robot_state_interface_name,
+      name_stem_, k_robot_state_interface_name,
       reinterpret_cast<double*>(  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
           &hw_franka_robot_state_addr_)));
   state_interfaces.emplace_back(StateInterface(
-      k_robot_name, k_robot_model_interface_name,
+      name_stem_, k_robot_model_interface_name,
       reinterpret_cast<double*>(  // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
           &hw_franka_model_ptr_)));
-  
+  state_interfaces.emplace_back(StateInterface(name_stem_, "robot_time", &robot_time_state_));
+
   return state_interfaces;
 }
 
@@ -69,26 +70,32 @@ std::vector<CommandInterface> FrankaHardwareInterface::export_command_interfaces
   //RCLCPP_INFO(getLogger(), "%ld", info_.joints.size());
 
   for (auto i = 0U; i < info_.joints.size(); i++) {
-    //RCLCPP_INFO(getLogger(), "%s", info_.joints[i].name.c_str());
-    command_interfaces.emplace_back(CommandInterface( // JOINT EFFORT
+    command_interfaces.emplace_back(CommandInterface(
         info_.joints[i].name, hardware_interface::HW_IF_EFFORT, &hw_commands_joint_effort.at(i)));
-    command_interfaces.emplace_back(CommandInterface( // JOINT POSITION
+    command_interfaces.emplace_back(CommandInterface(
         info_.joints[i].name, hardware_interface::HW_IF_POSITION, &hw_commands_joint_position.at(i)));
-    command_interfaces.emplace_back(CommandInterface( // JOINT VELOCITY
+    command_interfaces.emplace_back(CommandInterface(
         info_.joints[i].name, hardware_interface::HW_IF_VELOCITY, &hw_commands_joint_velocity.at(i)));
   }
-  for (auto i = 0; i < 16; i++){
-    command_interfaces.emplace_back(CommandInterface(
-        "ee_cartesian_position", cartesian_matrix_names[i], &hw_commands_cartesian_position[i]));
+
+  // GPIO command interfaces: cartesian_velocity, cartesian_pose_command, elbow_command
+  // Names and indices come from the URDF <gpio> declarations
+  for (const auto& gpio : info_.gpios) {
+    for (const auto& cmd_if : gpio.command_interfaces) {
+      auto index = std::stoul(gpio.parameters.at("index"));
+      double* ptr = nullptr;
+      if (cmd_if.name == k_HW_IF_CARTESIAN_VELOCITY) {
+        ptr = &hw_commands_cartesian_velocity.at(index);
+      } else if (cmd_if.name == k_HW_IF_CARTESIAN_POSE_COMMAND) {
+        ptr = &hw_commands_cartesian_position.at(index);
+      } else if (cmd_if.name == k_HW_IF_ELBOW_COMMAND) {
+        ptr = &hw_elbow_command_.at(index);
+      }
+      if (ptr != nullptr) {
+        command_interfaces.emplace_back(CommandInterface(gpio.name, cmd_if.name, ptr));
+      }
+    }
   }
-  for (auto i = 0; i < 6; i++){
-    command_interfaces.emplace_back(CommandInterface(
-        "ee_cartesian_velocity", cartesian_velocity_command_names[i], &hw_commands_cartesian_velocity[i]));
-  }
-  // Franka ros provides:
-  // joint torque, position, velocity
-  // cartesian position, velocity 
-  // in total, 5 interfaces
 
   return command_interfaces;
 }
@@ -123,6 +130,7 @@ hardware_interface::return_type FrankaHardwareInterface::read(const rclcpp::Time
   hw_efforts_ = hw_franka_robot_state_.tau_J;
   hw_cartesian_positions_ = hw_franka_robot_state_.O_T_EE;
   hw_cartesian_velocities_ = hw_franka_robot_state_.O_T_EE_d;
+  robot_time_state_ = hw_franka_robot_state_.time.toSec();
   
   return hardware_interface::return_type::OK;
 }
@@ -228,6 +236,16 @@ CallbackReturn FrankaHardwareInterface::on_init(const hardware_interface::Hardwa
     RCLCPP_FATAL(getLogger(), "Parameter 'robot_ip' ! set");
     return CallbackReturn::ERROR;
   }
+
+  auto arm_id_it = info_.hardware_parameters.find("arm_id");
+  arm_id_ = (arm_id_it != info_.hardware_parameters.end()) ? arm_id_it->second : "panda";
+
+  auto prefix_it = info_.hardware_parameters.find("prefix");
+  user_prefix_ = (prefix_it != info_.hardware_parameters.end()) ? prefix_it->second : "";
+  if (!user_prefix_.empty() && user_prefix_.back() == '/') {
+    user_prefix_.pop_back();
+  }
+  name_stem_ = user_prefix_.empty() ? arm_id_ : user_prefix_ + "_" + arm_id_;
   try {
     RCLCPP_INFO(getLogger(), "Connecting to robot at \"%s\" ...", robot_ip.c_str());
     robot_ = std::make_unique<Robot>(robot_ip, getLogger());
@@ -305,85 +323,39 @@ hardware_interface::return_type FrankaHardwareInterface::prepare_command_mode_sw
     RCLCPP_INFO(this->getLogger(),"-- %s", stop_item.c_str());
   }
   
-  bool is_effort;
-  bool is_position;
-  bool is_velocity;
-  bool is_duplicate;
-  
   //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++//
   //              Handle the stop case first                    //
   //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++//
-
-  ////////////////////////////////////////////////////////////////
-  //              Verify that the names are valid               //
-  ////////////////////////////////////////////////////////////////
   int stop_type = check_command_mode_type(stop_interfaces);
 
   if(stop_type == -1){
-    RCLCPP_ERROR(this->getLogger(), "Requested stop interfaces do not all have the same type!\n" \
+    RCLCPP_ERROR(this->getLogger(), "Requested stop interfaces do not all have the same type! "
                                     "Please make sure they are either Cartesian or Joint.");
     return hardware_interface::return_type::ERROR;
   }
 
-  if(stop_type != 0){
-    // If stop_type is not empty, i.e. 1 or 2
-    is_effort = all_of_element_has_string(stop_interfaces, "effort");
-    is_position = all_of_element_has_string(stop_interfaces, "position");
-    is_velocity = all_of_element_has_string(stop_interfaces, "velocity");
-    is_duplicate = (is_effort && is_position) || (is_effort && is_velocity) || (is_velocity && is_position);
-    if(!(is_effort || is_position || is_velocity)){
-      RCLCPP_ERROR(this->getLogger(), "Requested stop interface is not a supported type!\n" \
-                                  "Please make sure they are either effort, position or velocity.");
-      return hardware_interface::return_type::ERROR;
-    }
-    if((is_duplicate)){
-      RCLCPP_ERROR(this->getLogger(), "Requested stop interface has a confusing name!\n" \
-                                  "Please make sure they are either effort (for joints), position or velocity, only.");
-      return hardware_interface::return_type::ERROR;
-    }
-  }
-
   switch(stop_type){
-    case 1: // stop the joint controllers
-      // Make sure there are 7
+    case 1: { // stop joint controllers
       if(stop_interfaces.size() != kNumberOfJoints){
         RCLCPP_ERROR(this->getLogger(), "Requested joint stop interface's size is not 7 (got %ld)", stop_interfaces.size());
         return hardware_interface::return_type::ERROR;
       }
-      
-      for(size_t i = 0 ; i < kNumberOfJoints; i++){
-        if(is_effort){
-          hw_commands_joint_effort[i] = 0;
-        }
-        // position command is not reset, since that can be dangerous
-        else if(is_velocity){
-          hw_commands_joint_velocity[i] = 0;
-        }
+      bool is_effort   = all_of_element_has_string(stop_interfaces, "effort");
+      bool is_velocity = all_of_element_has_string(stop_interfaces, "velocity");
+      for(size_t i = 0; i < kNumberOfJoints; i++){
+        if(is_effort)        hw_commands_joint_effort[i]   = 0;
+        else if(is_velocity) hw_commands_joint_velocity[i] = 0;
       }
       control_mode_ = ControlMode::None;
       break;
-
-    case 2: // stop the cartesian controllers
-      if(is_position){
-        if(stop_interfaces.size() != 16){
-          RCLCPP_ERROR(this->getLogger(), "Requested Cartesian position stop interface's size is not 16 (got %ld)", stop_interfaces.size());
-          return hardware_interface::return_type::ERROR;
-        }
-      }
-      if(is_velocity){
-        if(stop_interfaces.size() != 6){
-          RCLCPP_ERROR(this->getLogger(), "Requested Cartesian velocity stop interface's size is not 6 (got %ld)", stop_interfaces.size());
-          return hardware_interface::return_type::ERROR;
-
-        }
-        // set the commands to zero
-        for(int i = 0; i < 6; i++){
-          hw_commands_cartesian_velocity[i] = 0;
-        }
+    }
+    case 2: { // stop cartesian controllers
+      if(all_of_element_has_string(stop_interfaces, k_HW_IF_CARTESIAN_VELOCITY)){
+        for(int i = 0; i < 6; i++) hw_commands_cartesian_velocity[i] = 0;
       }
       control_mode_ = ControlMode::None;
       break;
-
+    }
     default:
       break;
   }
@@ -392,71 +364,45 @@ hardware_interface::return_type FrankaHardwareInterface::prepare_command_mode_sw
   //              Handle the start case                         //
   //++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++//
   int start_type = check_command_mode_type(start_interfaces);
-  
+
   if(start_type == -1){
-    RCLCPP_ERROR(this->getLogger(), "Requested start interfaces do not all have the same type!\n" \
+    RCLCPP_ERROR(this->getLogger(), "Requested start interfaces do not all have the same type! "
                                     "Please make sure they are either Cartesian or Joint.");
     return hardware_interface::return_type::ERROR;
   }
-  ////////////////////////////////////////////////////////////////
-  //              Verify that the names are valid               //
-  ////////////////////////////////////////////////////////////////
-  if(start_type != 0){
-    // If start_type is not empty, i.e. 1 or 2
-    is_effort = all_of_element_has_string(start_interfaces, "effort");
-    is_position = all_of_element_has_string(start_interfaces, "position");
-    is_velocity = all_of_element_has_string(start_interfaces, "velocity");
-    is_duplicate = (is_effort && is_position) || (is_effort && is_velocity) || (is_velocity && is_position);
-    if(!(is_effort || is_position || is_velocity)){
-      RCLCPP_ERROR(this->getLogger(), "Requested start interface is not a supported type!\n" \
-                                  "Please make sure they are either effort (for joints), position or velocity.");
-      return hardware_interface::return_type::ERROR;
-    }
-    if((is_duplicate)){
-      RCLCPP_ERROR(this->getLogger(), "Requested start interface has a confusing name!\n" \
-                                  "Please make sure they are either effort (for joints), position or velocity, only.");
-      return hardware_interface::return_type::ERROR;
-    }
-  }
 
-  // Just in case: only allow new controller to be started if the current control mode is NONE
   if(control_mode_ != ControlMode::None){
-    RCLCPP_ERROR(this->getLogger(), "Switching between control modes without stopping it first is not supported.\n"\
+    RCLCPP_ERROR(this->getLogger(), "Switching between control modes without stopping it first is not supported. "
                                     "Please stop the running controller first.");
     return hardware_interface::return_type::ERROR;
   }
 
   switch(start_type){
-    case 1:
+    case 1: { // start joint controllers
       if(start_interfaces.size() != kNumberOfJoints){
         RCLCPP_ERROR(this->getLogger(), "Requested joint start interface's size is not 7 (got %ld)", start_interfaces.size());
         return hardware_interface::return_type::ERROR;
       }
-      if(is_effort){
-        control_mode_ = ControlMode::JointTorque;
-      }
-      if(is_position){
-        control_mode_ = ControlMode::JointPosition;
-      }
-      if(is_velocity){
-        control_mode_ = ControlMode::JointVelocity;
-      }
-      break;
-
-    case 2:
-
-      if(start_interfaces.size() != 16U && start_interfaces.size() != 6U){
-        RCLCPP_ERROR(this->getLogger(), "Requested Cartesian start interface's size is not 6 nor 16 (got %ld)", start_interfaces.size());
+      if(all_of_element_has_string(start_interfaces, "effort"))        control_mode_ = ControlMode::JointTorque;
+      else if(all_of_element_has_string(start_interfaces, "position")) control_mode_ = ControlMode::JointPosition;
+      else if(all_of_element_has_string(start_interfaces, "velocity")) control_mode_ = ControlMode::JointVelocity;
+      else {
+        RCLCPP_ERROR(this->getLogger(), "Requested joint start interface is not a supported type (effort/position/velocity).");
         return hardware_interface::return_type::ERROR;
       }
-      if(is_position){
-        control_mode_ = ControlMode::CartesianPose;
-      }
-      if(is_velocity){
+      break;
+    }
+    case 2: { // start cartesian controllers
+      if(all_of_element_has_string(start_interfaces, k_HW_IF_CARTESIAN_VELOCITY)){
         control_mode_ = ControlMode::CartesianVelocity;
+      } else if(all_of_element_has_string(start_interfaces, k_HW_IF_CARTESIAN_POSE_COMMAND)){
+        control_mode_ = ControlMode::CartesianPose;
+      } else {
+        RCLCPP_ERROR(this->getLogger(), "Requested cartesian start interface is not cartesian_velocity or cartesian_pose_command.");
+        return hardware_interface::return_type::ERROR;
       }
       break;
-
+    }
     default:
       break;
   }

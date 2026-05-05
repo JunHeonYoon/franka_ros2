@@ -26,18 +26,21 @@ def generate_launch_description():
     robot_ip_parameter_name = 'robot_ip'
     use_fake_hardware_parameter_name = 'use_fake_hardware'
     arm_parameter_name = 'arm_id'
+    hand_prefix_name = 'hand_prefix'
     joint_names_parameter_name = 'joint_names'
     robot_ip = LaunchConfiguration(robot_ip_parameter_name)
     use_fake_hardware = LaunchConfiguration(use_fake_hardware_parameter_name)
     arm_id = LaunchConfiguration(arm_parameter_name)
+    hand_prefix = LaunchConfiguration(hand_prefix_name)
     joint_names = LaunchConfiguration(joint_names_parameter_name)
 
     gripper_config = os.path.join(get_package_share_directory('franka_gripper'), 'config',
                                   'franka_gripper_node.yaml')
 
+    modified_hand_prefix = '' if not hand_prefix else hand_prefix + '_'
     default_joint_name_postfix = '_finger_joint'
-    arm_default_argument = ['[', arm_id, default_joint_name_postfix, '1', ',', arm_id,
-                            default_joint_name_postfix, '2', ']']
+    arm_default_argument = ['[', modified_hand_prefix, arm_id, default_joint_name_postfix, '1', ',', 
+                                 modified_hand_prefix, arm_id, default_joint_name_postfix, '2', ']']
 
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -53,6 +56,13 @@ def generate_launch_description():
             description='Name of the arm in the URDF file. This is used to generate the joint '
                         'names of the gripper.'),
         DeclareLaunchArgument(
+            hand_prefix_name,
+            default_value='',
+            description=(
+                'Prefix for topic name and joint names'
+            ),
+        ),
+        DeclareLaunchArgument(
             joint_names_parameter_name,
             default_value=arm_default_argument,
             description='Names of the gripper joints in the URDF'),
@@ -66,7 +76,7 @@ def generate_launch_description():
         Node(
             package='franka_gripper',
             executable='fake_gripper_state_publisher.py',
-            name=[arm_id, '_gripper'],
+            name=[modified_hand_prefix, arm_id, '_gripper'],
             parameters=[{'robot_ip': robot_ip, 'joint_names': joint_names}, gripper_config],
             condition=IfCondition(use_fake_hardware)
         ),

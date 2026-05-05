@@ -28,7 +28,8 @@ namespace franka_semantic_components {
 class FrankaRobotState
     : public semantic_components::SemanticComponentInterface<franka_msgs::msg::FrankaState> {
  public:
-  explicit FrankaRobotState(const std::string& name, const std::string& robot_name);
+  explicit FrankaRobotState(const std::string& name, const std::string& robot_name,
+                            const std::string& interface_prefix = "");
 
   virtual ~FrankaRobotState() = default;
 
@@ -43,6 +44,7 @@ class FrankaRobotState
 
  private:
   std::string robot_name_{"panda"};
+  std::string full_interface_name_;
   const std::string state_interface_name_{"robot_state"};
 };
 

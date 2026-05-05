@@ -27,6 +27,54 @@ class FrankaRobotModel : public semantic_components::SemanticComponentInterface<
 
     virtual ~FrankaRobotModel() = default;
 
+  /**
+   * Calculates the 7x7 mass matrix from the current robot state. Unit: \f$[kg \times m^2]\f$.
+   *
+   * @return Vectorized 7x7 mass matrix, column-major.
+   *
+   * @throws Runtime error when state interfaces are not available.
+   *
+   * @see franka::Model::mass
+   */
+  std::array<double, 49> getMassMatrix() {
+    if (!initialized) {
+      initialize();
+    }
+    return robot_model->ModelBase::mass(*robot_state);
+  }
+
+  /**
+   * Calculates the Coriolis force vector (state-space equation) from the current robot state:
+   * \f$ c= C \times dq\f$, in \f$[Nm]\f$.
+   *
+   * @return Coriolis force vector.
+   *
+   * @throws Runtime error when state interfaces are not available.
+   *
+   * @see franka::Model::coriolis
+   */
+  std::array<double, 7> getCoriolisForceVector() {
+    if (!initialized) {
+      initialize();
+    }
+    return robot_model->ModelBase::coriolis(*robot_state);
+  }
+
+  /**
+   * Calculates the gravity vector from the current robot state. Unit: \f$[Nm]\f$.
+   *
+   * @return Gravity vector.
+   *
+   * @throws Runtime error when state interfaces are not available
+   * @see franka::Model::gravity
+   */
+  std::array<double, 7> getGravityForceVector() {
+    if (!initialized) {
+      initialize();
+    }
+    return robot_model->ModelBase::gravity(*robot_state);
+  }
+
     /**
      * Gets the 4x4 pose matrix for the given frame in base frame, calculated from the current
      * robot state.
@@ -41,6 +89,13 @@ class FrankaRobotModel : public semantic_components::SemanticComponentInterface<
      */
     std::array<double, 16> getPose(const franka::Frame& frame) const {
         // probably due to namespace... 
+        return robot_model->ModelBase::pose(frame, *robot_state);
+    }
+
+    std::array<double, 16> getPoseMatrix(const franka::Frame& frame) {
+        if (!initialized) {
+        initialize();
+        }
         return robot_model->ModelBase::pose(frame, *robot_state);
     }
 
@@ -129,5 +184,8 @@ class FrankaRobotModel : public semantic_components::SemanticComponentInterface<
 
     const std::string robot_state_interface_name_{"robot_state"};
     const std::string robot_model_interface_name_{"robot_model"};
+
+    std::string franka_state_interface_name_;
+    std::string franka_model_interface_name_;
 };
 }

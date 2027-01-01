@@ -87,6 +87,18 @@ class FrankaRobotModel
   }
 
   /**
+   * Returns libfranka's filtered joint-space estimate of external torque.
+   * This is read from the same zero-copy robot_state interface used by the
+   * model functions, so it is suitable for a 1 kHz controller-side tap.
+   */
+  std::array<double, 7> getExternalTorqueVector() {
+    if (!initialized_) {
+      initialize();
+    }
+    return robot_state_->tau_ext_hat_filtered;
+  }
+
+  /**
    * Gets the 4x4 pose matrix for the given frame in base frame, calculated from the current
    * robot state.
    *

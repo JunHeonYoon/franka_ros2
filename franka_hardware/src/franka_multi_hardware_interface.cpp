@@ -1119,34 +1119,15 @@ namespace franka_hardware
             if (!rc.effort_interface_running && rc.effort_claimed) 
             {
                 // ── SAFE EFFORT INIT ──────────────────────────────────────
-                // 0으로 초기화하면 gravity compensation 없이 로봇이 떨어짐.
-                // 현재 robot_state의 gravity torque (tau_J - tau_ext)를 초기값으로
-                // 사용하면 컨트롤러가 첫 번째 명령을 세팅하기 전까지 자세 유지.
-                // robot_state.tau_J: measured joint torques (includes gravity)
-                // robot_state.q가 유효한 경우에만 사용, 아니면 0
-                if (rc.robot_state.q[0] != 0.0 || rc.robot_state.q[1] != 0.0)
-                {
-                    // tau_J는 현재 측정된 토크 (gravity 포함). 이를 초기 effort로 사용.
-                    // 컨트롤러가 올바른 값을 세팅하기 전 1~2 사이클 동안 자세 유지.
-                    for (size_t j = 0; j < rc.cmd_effort.size(); ++j)
-                    {
-                        rc.cmd_effort[j] = rc.robot_state.tau_J[j];
-                    }
-                    RCLCPP_INFO(getLogger(),
-                        "Robot '%s': effort interface activated with gravity-compensating init torques "
-                        "[%.1f, %.1f, %.1f, %.1f, %.1f, %.1f, %.1f] Nm",
-                        rc.name_stem.c_str(),
-                        rc.cmd_effort[0], rc.cmd_effort[1], rc.cmd_effort[2], rc.cmd_effort[3],
-                        rc.cmd_effort[4], rc.cmd_effort[5], rc.cmd_effort[6]);
-                }
-                else
-                {
-                    std::fill(rc.cmd_effort.begin(), rc.cmd_effort.end(), 0.0);
-                    RCLCPP_WARN(getLogger(),
-                        "Robot '%s': effort interface activated but robot_state not yet valid — "
-                        "initializing to 0 torque. Ensure read() has been called first.",
-                        rc.name_stem.c_str());
-                }
+                // libfranka Torques are residual joint torques: gravity and
+                // friction are already compensated by the robot. Seeding the
+                // command with measured tau_J would double-apply gravity and
+                // inject a large transient into an actuator-gravity-compensated
+                // MuJoCo shadow. Zero is safe until the first controller update.
+                std::fill(rc.cmd_effort.begin(), rc.cmd_effort.end(), 0.0);
+                RCLCPP_INFO(getLogger(),
+                    "Robot '%s': effort interface activated with zero residual torque.",
+                    rc.name_stem.c_str());
                 rc.robot->stopRobot();
                 rc.robot->initializeTorqueInterface();
                 rc.effort_interface_running = true;

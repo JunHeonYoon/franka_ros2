@@ -65,12 +65,15 @@ FrankaRobotState::FrankaRobotState(const std::string& name,
   }
 
   robot_name_ = get_robot_name_from_urdf();
+  // The hardware resource is named from the configured arm_id (the semantic
+  // component name), not from the top-level URDF robot name.  The latter can
+  // be "single_fr3" or "dual_fr3" and is not a ros2_control resource.
   std::string resource_name = interface_prefix_;
   if (!resource_name.empty() && resource_name.back() == '/') {
     resource_name.pop_back();
   }
-  resource_name = (resource_name.empty()) ? robot_name_ : resource_name + "_" + robot_name_;
-  full_robot_state_interface_name_ = resource_name + "/" + state_interface_name_;
+  full_robot_state_interface_name_ =
+      resource_name.empty() ? name : resource_name + "_" + name;
   interface_names_.emplace_back(full_robot_state_interface_name_);
 
   gripper_loaded_ = is_gripper_loaded();
